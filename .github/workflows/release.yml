@@ -1,8 +1,8 @@
-# 「v0.6.0」のようなタグを GitHub に送ると、自動で exe を作って Releases にのせます。
+# GitHub の Releases で「v0.6.0」のような版を公開(Publish)すると、自動で exe を作って、その Release にのせます。
 name: release
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
 permissions:
   contents: write
 jobs:
@@ -16,7 +16,7 @@ jobs:
       - name: タグと APP_VERSION が同じか、たしかめる
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $tag = "${{ github.event.release.tag_name }}".TrimStart("v")
           $line = Select-String -Path ahk_launcher.py -Pattern '^APP_VERSION = "(.+)"' | Select-Object -First 1
           $ver = $line.Matches[0].Groups[1].Value
           if ($tag -ne $ver) { Write-Error "タグ($tag)と APP_VERSION($ver)がちがいます"; exit 1 }
@@ -35,4 +35,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ github.ref_name }}" "dist/AHK-Launcher.exe" "dist/AHK-Launcher.exe.sha256" --title "${{ github.ref_name }}" --generate-notes
+          gh release upload "${{ github.event.release.tag_name }}" "dist/AHK-Launcher.exe" "dist/AHK-Launcher.exe.sha256" --clobber

@@ -40,6 +40,7 @@ AHK Launcher(ウェブ版)  バージョン 0.5.0
     1. ahk_launcher.py の APP_VERSION を 0.6.0 のように大きくして、GitHub に上書きアップロード
     2. GitHub の右側「Releases → Create a new release」で、タグに v0.6.0 と入れて「Publish release」
        (タグは APP_VERSION と同じ番号にする。ちがうと、わざと失敗します)
+       ※ Release を作ると GitHub が自動で exe を作って、その Release に足してくれます
     3. 数分待つと、GitHub が自動で exe を作り、Releases に AHK-Launcher.exe と .sha256 がのります
     4. みんなのアプリの右上に「アップデート」が出ます
 
