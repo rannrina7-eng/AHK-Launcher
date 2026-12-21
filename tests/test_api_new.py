@@ -1,0 +1,70 @@
+import json, os, sys, tempfile, threading, hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+os.environ["APPDATA"] = tempfile.mkdtemp()
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import ahk_launcher as A, updater
+
+def test_ai_key_never_in_state():
+    api = A.Api()
+    assert not api.get_ai_info()["has_key"]
+    api.save_ai_settings({"api_key": "sk-ant-SECRET1234", "model": "m9"})
+    info = api.get_ai_info()
+    assert info["has_key"] and info["hint"] == "…1234" and info["model"] == "m9"
+    assert "SECRET" not in json.dumps(api.get_state())
+    assert "SECRET" not in json.dumps(info)
+    assert "SECRET" not in A.DATA_FILE.read_text(encoding="utf-8")
+    assert A.Api().get_ai_info()["has_key"]
+    api.save_ai_settings({"clear_key": True})
+    assert not api.get_ai_info()["has_key"]
+
+def test_ai_generate_errors():
+    api = A.Api()
+    api.save_ai_settings({"clear_key": True})
+    r = api.ai_generate("x", "連打")
+    assert not r["ok"] and r.get("no_key") and "設定" in r["error"]
+    api.save_ai_settings({"api_key": "sk-ant-abcdefgh"})
+    r = api.ai_generate("x", "   ")
+    assert not r["ok"] and "文章" in r["error"]
+
+def test_update_repo_validation_and_none():
+    api = A.Api()
+    assert not api.save_settings({"update_repo": "../x"})["ok"]
+    assert api.save_settings({"update_repo": ""})["ok"]
+    assert api.get_state()["update"]["state"] == "none"
+
+def test_check_update_and_install_guard(monkeypatch):
+    payload = b"x" * 10
+    sha = hashlib.sha256(payload).hexdigest()
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            b = f"http://127.0.0.1:{self.server.server_port}"
+            if self.path.endswith("/releases/latest"):
+                body = json.dumps({"tag_name": "v9.0.0", "html_url": "https://github.com/u/r/releases/tag/v9.0.0",
+                    "assets": [{"name": "a.exe", "browser_download_url": b + "/a.exe", "digest": "sha256:" + sha}]}).encode()
+            else:
+                body = payload
+            self.send_response(200); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(updater, "ALLOWED_HOSTS", {"127.0.0.1"})
+    monkeypatch.setattr(updater, "REQUIRE_HTTPS", False)
+    orig = updater.check
+    monkeypatch.setattr(updater, "check", lambda repo, cur: orig(repo, cur, api_base=f"http://127.0.0.1:{srv.server_port}"))
+    api = A.Api()
+    assert api.save_settings({"update_repo": "u/r"})["ok"]
+    u = api.check_update()
+    assert u["available"] and u["version"] == "9.0.0" and u["verified"]
+    assert "9.0.0" in json.dumps(api.get_state()["update"])
+    r = api.install_update()                      # ソース実行なので入れかえない
+    assert not r["ok"] and r.get("page")
+    # frozen を装って、入れかえ手順まで通す
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    exe = os.path.join(tempfile.mkdtemp(), "AHK Launcher.exe"); open(exe, "wb").write(b"old")
+    monkeypatch.setattr(sys, "executable", exe)
+    launched = []
+    monkeypatch.setattr(A.subprocess, "Popen", lambda *a, **k: launched.append(a))
+    done = threading.Event(); api._quit = done.set
+    assert api.install_update()["ok"]
+    assert done.wait(5)
+    assert open(exe + ".new", "rb").read() == payload and launched
+    assert api.get_state()["update"]["state"] == "ready"
