@@ -105,19 +105,33 @@ def download(url, dest, sha256, progress=None):
     return {"ok": True, "error": ""}
 
 
-def swap_script(new_exe, cur_exe, pid):
-    """アプリがおわるのを待って、exe を入れかえて、開きなおすバッチ"""
-    return (
-        "@echo off\r\n"
-        "set /a n=0\r\n"
-        ":wait\r\n"
-        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
-        "if not errorlevel 1 (\r\n  set /a n+=1\r\n  if %n% GEQ 60 goto done\r\n  timeout /t 1 /nobreak >nul\r\n  goto wait\r\n)\r\n"
-        "set /a m=0\r\n"
-        ":swap\r\n"
-        f'move /y "{new_exe}" "{cur_exe}" >nul 2>&1\r\n'
-        "if errorlevel 1 (\r\n  set /a m+=1\r\n  if %m% GEQ 20 goto done\r\n  timeout /t 1 /nobreak >nul\r\n  goto swap\r\n)\r\n"
-        ":done\r\n"
-        f'start "" "{cur_exe}"\r\n'
-        '(goto) 2>nul & del "%~f0"\r\n'
-    )
+def swap_script(new_exe, cur_exe, pid, log_path="update.log"):
+    """アプリがおわるのを待って、exe を入れかえて、開きなおすバッチ。
+    ・待つのは ping をつかう(画面のない所でも動く。timeout コマンドは、画面がないと すぐ失敗する)
+    ・( ) の中で %変数% をつかわない(まとめて先に読まれて、数が増えなくなるため)
+    ・何があったかを log に書く"""
+    L = []
+    a = L.append
+    a("@echo off")
+    a(f'set "LOG={log_path}"')
+    a(f'echo [%date% %time%] start (pid={pid}) >> "%LOG%"')
+    a("set n=0")
+    a(":swap")
+    a("set /a n+=1")
+    a(f'move /y "{new_exe}" "{cur_exe}" >nul 2>&1')
+    a("if not errorlevel 1 goto launch")
+    a("if %n% GEQ 60 goto fail")
+    a("ping -n 2 127.0.0.1 >nul")
+    a("goto swap")
+    a(":launch")
+    a('echo [%date% %time%] replaced after %n% tries >> "%LOG%"')
+    a("goto run")
+    a(":fail")
+    a('echo [%date% %time%] FAILED to replace (file stayed locked) >> "%LOG%"')
+    a(":run")
+    a("set _MEIPASS2=")
+    a("set PYINSTALLER_RESET_ENVIRONMENT=1")
+    a(f'start "" "{cur_exe}"')
+    a('echo [%date% %time%] launched >> "%LOG%"')
+    a('(goto) 2>nul & del "%~f0"')
+    return "\r\n".join(L) + "\r\n"

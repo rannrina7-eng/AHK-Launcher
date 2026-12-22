@@ -25,7 +25,7 @@ import hotkey
 import updater
 
 APP_NAME = "AHK Launcher"
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.6.2"
 DEFAULT_UPDATE_REPO = "rannrina7-eng/AHK-Launcher"   # 新しい版をくばっている場所(GitHub)
 BG = "#16181c"
 DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "AHKLauncher"
@@ -763,10 +763,14 @@ class Api:
             self._stop_all()
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             bat = DATA_DIR / "update.bat"
-            bat.write_text(updater.swap_script(new, cur, os.getpid()), encoding="cp932", errors="replace")
+            script = updater.swap_script(new, cur, os.getpid(), str(DATA_DIR / "update.log"))
+            bat.write_bytes(script.encode("cp932", errors="replace"))     # write_text だと改行が \r\r\n になって、バッチがこわれる
             u.update(state="ready")
-            flags = 0x00000008 | 0x08000000 if os.name == "nt" else 0   # DETACHED_PROCESS | CREATE_NO_WINDOW
-            subprocess.Popen(["cmd", "/c", str(bat)], creationflags=flags, close_fds=True)
+            # PyInstaller の「onefile」から開きなおすとき、前の一時フォルダの目印を引きつがないようにする
+            env = {k: v for k, v in os.environ.items() if k != "_MEIPASS2" and not k.startswith("_PYI")}
+            env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+            flags = 0x08000000 | 0x00000200 if os.name == "nt" else 0   # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+            subprocess.Popen(["cmd", "/c", str(bat)], creationflags=flags, close_fds=True, env=env)
         except Exception as e:
             u.update(state="error", error=f"入れかえの用意に失敗しました。\n{e}")
             return

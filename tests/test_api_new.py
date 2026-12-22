@@ -67,9 +67,15 @@ def test_check_update_and_install_guard(monkeypatch):
     exe = os.path.join(tempfile.mkdtemp(), "AHK Launcher.exe"); open(exe, "wb").write(b"old")
     monkeypatch.setattr(sys, "executable", exe)
     launched = []
-    monkeypatch.setattr(A.subprocess, "Popen", lambda *a, **k: launched.append(a))
+    monkeypatch.setenv("_MEIPASS2", "C:\\temp\\_MEI1234")
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "x")
+    monkeypatch.setattr(A.subprocess, "Popen", lambda *a, **k: launched.append((a, k)))
     done = threading.Event(); api._quit = done.set
     assert api.install_update()["ok"]
     assert done.wait(5)
     assert open(exe + ".new", "rb").read() == payload and launched
+    env = launched[0][1]["env"]
+    assert "_MEIPASS2" not in env and "_PYI_APPLICATION_HOME_DIR" not in env and env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    bat = (A.DATA_DIR / "update.bat").read_bytes()
+    assert b"\r\n" in bat and b"\r\r\n" not in bat
     assert api.get_state()["update"]["state"] == "ready"

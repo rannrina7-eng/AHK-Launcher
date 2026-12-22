@@ -100,3 +100,11 @@ def test_swap_script():
     s = updater.swap_script(r"C:\d\new.exe", r"C:\App\AHK Launcher.exe", 1234)
     assert "1234" in s and r"C:\d\new.exe" in s and r"C:\App\AHK Launcher.exe" in s
     assert "move /y" in s.lower() and "start" in s.lower()
+    assert "timeout" not in s.lower() and "ping -n" in s          # 画面のない所では timeout は失敗する
+    assert "PYINSTALLER_RESET_ENVIRONMENT=1" in s and "set _MEIPASS2=" in s
+    assert "\r\n" in s and "\r\r\n" not in s and s.endswith("\r\n")
+    assert "update.log" in s
+    # ( ) の中で %変数% を使わない(まとめて先に読まれてしまう)
+    import re
+    for block in re.findall(r"\(([^()]*)\)", s.replace("(goto)", "")):
+        assert "%n%" not in block
