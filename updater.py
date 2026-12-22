@@ -38,7 +38,7 @@ def _get(url, timeout=15, accept=None):
 
 
 def check(repo, current, api_base="https://api.github.com"):
-    out = {"ok": False, "available": False, "version": "", "asset_url": "", "page_url": "", "sha256": "", "error": ""}
+    out = {"ok": False, "available": False, "version": "", "asset_url": "", "page_url": "", "sha256": "", "notes": "", "error": ""}
     if not valid_repo(repo):
         out["error"] = "更新元の名前が正しくありません。(例: ユーザー名/リポジトリ名)"
         return out
@@ -51,6 +51,7 @@ def check(repo, current, api_base="https://api.github.com"):
     out["ok"] = True
     ver = str(rel.get("tag_name", "")).lstrip("vV")
     out["version"], out["page_url"] = ver, str(rel.get("html_url", ""))
+    out["notes"] = str(rel.get("body") or "").strip()[:5000]
     if not is_newer(ver, current):
         return out
     assets = rel.get("assets") or []

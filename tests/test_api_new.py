@@ -45,7 +45,7 @@ def test_check_update_and_install_guard(monkeypatch):
             b = f"http://127.0.0.1:{self.server.server_port}"
             if self.path.endswith("/releases/latest"):
                 body = json.dumps({"tag_name": "v9.0.0", "html_url": "https://github.com/u/r/releases/tag/v9.0.0",
-                    "assets": [{"name": "a.exe", "browser_download_url": b + "/a.exe", "digest": "sha256:" + sha}]}).encode()
+                    "body": "- ほげ", "assets": [{"name": "a.exe", "browser_download_url": b + "/a.exe", "digest": "sha256:" + sha}]}).encode()
             else:
                 body = payload
             self.send_response(200); self.end_headers(); self.wfile.write(body)
@@ -60,6 +60,7 @@ def test_check_update_and_install_guard(monkeypatch):
     u = api.check_update()
     assert u["available"] and u["version"] == "9.0.0" and u["verified"]
     assert "9.0.0" in json.dumps(api.get_state()["update"])
+    assert "ほげ" in api.get_state()["update"]["notes"]
     r = api.install_update()                      # ソース実行なので入れかえない
     assert not r["ok"] and r.get("page")
     # frozen を装って、入れかえ手順まで通す
@@ -74,8 +75,21 @@ def test_check_update_and_install_guard(monkeypatch):
     assert api.install_update()["ok"]
     assert done.wait(5)
     assert open(exe + ".new", "rb").read() == payload and launched
+    assert api._data["settings"]["pending_notes"]["version"] == "9.0.0"
     env = launched[0][1]["env"]
     assert "_MEIPASS2" not in env and "_PYI_APPLICATION_HOME_DIR" not in env and env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
     bat = (A.DATA_DIR / "update.bat").read_bytes()
     assert b"\r\n" in bat and b"\r\r\n" not in bat
     assert api.get_state()["update"]["state"] == "ready"
+
+def test_whats_new_flow(monkeypatch):
+    api = A.Api()
+    assert api.get_state()["whats_new"] is None
+    api._data["settings"]["pending_notes"] = {"version": A.APP_VERSION, "notes": "- 新機能だよ"}
+    w = api.get_state()["whats_new"]
+    assert w["version"] == A.APP_VERSION and "新機能" in w["notes"]
+    assert api.ack_whats_new()["ok"] and api.get_state()["whats_new"] is None
+    api._data["settings"]["pending_notes"] = {"version": "99.0.0", "notes": "x"}     # まだ入れかわっていない
+    assert api.get_state()["whats_new"] is None and "pending_notes" in api._data["settings"]
+    api._data["settings"]["pending_notes"] = {"version": "0.0.1", "notes": "x"}       # もっと新しい版になった
+    assert api.get_state()["whats_new"] is None and "pending_notes" not in api._data["settings"]

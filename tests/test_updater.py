@@ -57,13 +57,14 @@ def rel(base, ver="v0.5.0", digest=None, sha_asset=True, exe=True):
         assets.append(a)
     if sha_asset:
         assets.append({"name": "a.exe.sha256", "browser_download_url": base + "/a.exe.sha256"})
-    return {"tag_name": ver, "html_url": base + "/page", "assets": assets}
+    return {"tag_name": ver, "html_url": base + "/page", "assets": assets, "body": "## 新機能\n- 速くなった"}
 
 def test_check_available_via_sha_asset(server):
     server["release"] = lambda b: rel(b)
     r = updater.check("u/r", "0.4.0", api_base=server["base"])
     assert r["ok"] and r["available"] and r["version"] == "0.5.0"
     assert r["sha256"] == SHA and r["asset_url"].endswith("/a.exe")
+    assert "速くなった" in r["notes"]
 
 def test_check_via_digest(server):
     server["release"] = lambda b: rel(b, digest="sha256:" + SHA, sha_asset=False)

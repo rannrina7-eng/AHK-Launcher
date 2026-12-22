@@ -25,7 +25,7 @@ import hotkey
 import updater
 
 APP_NAME = "AHK Launcher"
-APP_VERSION = "0.6.2"
+APP_VERSION = "0.6.3"
 DEFAULT_UPDATE_REPO = "rannrina7-eng/AHK-Launcher"   # 新しい版をくばっている場所(GitHub)
 BG = "#16181c"
 DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "AHKLauncher"
@@ -164,7 +164,7 @@ class Api:
         self._icon_cache = {}
         self._detected = None
         self._update = {"state": "none", "available": False, "version": "", "verified": False,
-                        "progress": 0, "error": "", "asset_url": "", "page_url": "", "sha256": ""}
+                        "progress": 0, "error": "", "asset_url": "", "page_url": "", "sha256": "", "notes": ""}
         self._quit = lambda: os._exit(0)
         self._sync_folder()
 
@@ -311,6 +311,7 @@ class Api:
                                                "new_version", "theme", "accent", "update_repo", "stop_hotkey", "sort")},
             "hotkey_ok": self._hk.ok,
             "update": self._update_public(),
+            "whats_new": self._whats_new(),
         }
         state["rev"] = hashlib.md5(json.dumps(state, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         return state
@@ -701,7 +702,26 @@ class Api:
     def _update_public(self):
         u = self._update
         return {"state": u["state"], "available": u["available"], "version": u["version"], "verified": u["verified"],
-                "progress": u["progress"], "error": u["error"], "frozen": bool(getattr(sys, "frozen", False))}
+                "progress": u["progress"], "error": u["error"], "frozen": bool(getattr(sys, "frozen", False)),
+                "notes": u.get("notes", "")[:3000]}
+
+    def _whats_new(self):
+        """入れかえのあと、はじめて開いたときだけ「何が変わったか」を見せる"""
+        p = self._data["settings"].get("pending_notes")
+        if not p:
+            return None
+        if updater.is_newer(APP_VERSION, p.get("version", "")):      # もっと新しい版になっている → もう見せない
+            self._data["settings"].pop("pending_notes", None)
+            save_data(self._data)
+            return None
+        if p.get("version") == APP_VERSION:
+            return {"version": p["version"], "notes": p.get("notes", "")[:3000]}
+        return None
+
+    def ack_whats_new(self):
+        self._data["settings"].pop("pending_notes", None)
+        save_data(self._data)
+        return {"ok": True}
 
     def check_update(self):
         repo = self._data["settings"].get("update_repo", "")
@@ -716,7 +736,7 @@ class Api:
             u.update(state="error", available=False, error=r["error"])
         elif r["available"]:
             u.update(state="idle", available=True, version=r["version"], verified=bool(r["sha256"]), error="",
-                     asset_url=r["asset_url"], page_url=r["page_url"], sha256=r["sha256"], progress=0)
+                     asset_url=r["asset_url"], page_url=r["page_url"], sha256=r["sha256"], progress=0, notes=r["notes"])
         else:
             u.update(state="idle", available=False, error="", version=r["version"], page_url=r["page_url"])
         return self._update_public()
@@ -761,6 +781,8 @@ class Api:
             return
         try:
             self._stop_all()
+            self._data["settings"]["pending_notes"] = {"version": u["version"], "notes": u.get("notes", "")}
+            save_data(self._data)
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             bat = DATA_DIR / "update.bat"
             script = updater.swap_script(new, cur, os.getpid(), str(DATA_DIR / "update.log"))

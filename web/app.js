@@ -734,6 +734,27 @@ function renderUpdate() {
   if (b.dataset.sig !== t) { b.innerHTML = t; b.dataset.sig = t; }
 }
 
+// GitHub のリリースメモ(Markdown)を、やさしい読める文字にする
+function plainNotes(t) {
+  return String(t || '').replace(/\r/g, '').split('\n').map(l =>
+    l.replace(/^\s{0,3}#{1,6}\s*/, '■ ').replace(/^\s*[-*+]\s+/, '・').replace(/\*\*|__|`/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+  ).join('\n').trim();
+}
+const notesHtml = t => `<div class="notes"><h4>この版の変更点</h4><pre>${esc(plainNotes(t) || 'くわしい変更点は、書かれていません。')}</pre></div>`;
+
+let whatsNewShown = false;
+async function whatsNewDialog() {
+  const w = S.whats_new;
+  if (!w || whatsNewShown) return;
+  whatsNewShown = true;
+  await openDialog({
+    title: `アップデートできました! v${w.version}`, width: 520,
+    bodyHtml: `<p class="msg">新しい版になりました。変わったところは、こちらです。</p>${notesHtml(w.notes)}`,
+    buttons: [{ label: 'OK', cls: 'green', primary: true, value: 'ok' }],
+  });
+  try { await api().ack_whats_new(); } catch (e) { /* ignore */ }
+}
+
 async function updateDialog() {
   const u = S.update || {};
   if (!u.available || u.state === 'downloading' || u.state === 'ready') return;
@@ -741,7 +762,12 @@ async function updateDialog() {
   const msg = canAuto
     ? `新しい版 v${u.version} が出ています。\nいま入れかえますか?\n(アプリは一度とじて、自動で開きなおします。\n動いているマクロは止まります)`
     : `新しい版 v${u.version} が出ています。\n${u.frozen ? '安全の確認用データがないので、自動では入れかえません。' : 'いまはソースから動かしているので、自動では入れかえられません。'}\n配布ページを開きますか?`;
-  const c = await confirmBox(msg, { title: 'アップデート', ok: canAuto ? 'いま入れかえる' : '配布ページを開く', cancel: 'あとで' });
+  const okLabel = canAuto ? 'いま入れかえる' : '配布ページを開く';
+  const c = await openDialog({
+    title: 'アップデート', width: 520,
+    bodyHtml: `<p class="msg">${esc(msg).replace(/\n/g, '<br>')}</p>${notesHtml(u.notes)}`,
+    buttons: [{ label: 'あとで', value: 'cancel' }, { label: okLabel, cls: 'green', primary: true, value: 'ok' }],
+  });
   if (c !== 'ok') return;
   if (!canAuto) { await api().open_release_page(); return; }
   const r = await api().install_update();
@@ -771,6 +797,7 @@ async function refreshState(force = false) {
     applySettings();
     renderPill();
     renderUpdate();
+    if (S.whats_new && !whatsNewShown) whatsNewDialog();
     if (current.page === 'home') renderLibrary();
     else if (current.page === 'detail') {
       const m = macroById(current.id);

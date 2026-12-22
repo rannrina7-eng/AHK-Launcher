@@ -10,6 +10,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -30,6 +32,20 @@ jobs:
         run: |
           $h = (Get-FileHash "dist/AHK-Launcher.exe" -Algorithm SHA256).Hash.ToLower()
           "$h  AHK-Launcher.exe" | Out-File -Encoding ascii "dist/AHK-Launcher.exe.sha256"
+      - name: リリースメモが空なら、コミットメッセージから作る
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.event.release.tag_name }}"
+          $body = gh release view $tag --json body --jq .body
+          if ([string]::IsNullOrWhiteSpace($body)) {
+            git fetch --tags --force
+            $prev = git describe --tags --abbrev=0 "$tag^" 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not $prev) { git log $tag --max-count=20 --pretty=format:"- %s" --output=notes.txt }
+            else { git log "$prev..$tag" --pretty=format:"- %s" --output=notes.txt }
+            if (Test-Path notes.txt) { gh release edit $tag --notes-file notes.txt }
+          }
       - name: Releases にのせる
         shell: pwsh
         env:
