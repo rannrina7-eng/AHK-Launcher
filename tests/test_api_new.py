@@ -130,3 +130,36 @@ def test_legacy_ai_key_counts_as_claude():
     assert api.get_ai_info()["has_key"]
     api.save_ai_settings({"clear_key": True})
     assert not api.get_ai_info()["has_key"]
+
+def test_rollback_flow(monkeypatch):
+    A.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    api = A.Api()
+    assert api.get_state()["rolled_back"] == ""
+    api._data["settings"]["pending_notes"] = {"version": "99.0.0", "notes": "x"}; A.save_data(api._data)
+    A.UPDATE_BACK.write_text("99.0.0\n")
+    api = A.Api()
+    assert api.get_state()["rolled_back"] == "99.0.0" and "pending_notes" not in api._data["settings"]
+    r = {"ok": True, "available": True, "version": "99.0.0", "sha256": "a" * 64, "asset_url": "", "page_url": "", "notes": "", "error": ""}
+    monkeypatch.setattr(updater, "check", lambda repo, cur: dict(r))
+    assert not api.check_update()["available"]               # だめだった版は、自分からはすすめない
+    assert api.check_update(True)["available"]               # 「いま調べる」なら出る
+    r["version"] = "99.0.1"
+    assert api.check_update()["available"]                   # その次の版は、ふつうに出る
+    assert api.ack_rollback()["ok"] and not A.UPDATE_BACK.exists() and A.Api().get_state()["rolled_back"] == ""
+    A.UPDATE_BACK.write_text("<b>x"); assert A.Api().get_state()["rolled_back"] == ""; A.UPDATE_BACK.unlink()
+
+def test_boot_ok_writes_marker():
+    assert A.Api().boot_ok()["ok"] and A.UPDATE_OK.read_text() == A.APP_VERSION
+
+def test_no_swap_when_backup_fails(monkeypatch):
+    api = A.Api()
+    exe = os.path.join(tempfile.mkdtemp(), "AHK Launcher.exe"); open(exe, "wb").write(b"old")
+    monkeypatch.setattr(sys, "executable", exe)
+    def dl(url, dest, sha, progress=None): open(dest, "wb").write(b"new"); return {"ok": True, "error": ""}
+    monkeypatch.setattr(updater, "download", dl)
+    def boom(*a): raise OSError("disk full")
+    monkeypatch.setattr(A.shutil, "copy2", boom)
+    quits = []; api._quit = lambda: quits.append(1)
+    api._do_update()
+    assert api._update["state"] == "error" and "控え" in api._update["error"] and not quits
+    assert open(exe, "rb").read() == b"old" and not os.path.exists(exe + ".new")

@@ -25,13 +25,15 @@ import hotkey
 import updater
 
 APP_NAME = "AHK Launcher"
-APP_VERSION = "0.6.3"
+APP_VERSION = "0.6.4"
 DEFAULT_UPDATE_REPO = "rannrina7-eng/AHK-Launcher"   # 新しい版をくばっている場所(GitHub)
 BG = "#16181c"
 DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "AHKLauncher"
 DATA_FILE = DATA_DIR / "data.json"
 DEFAULT_MACRO_DIR = DATA_DIR / "Macros"
 BACKUP_DIR = DATA_DIR / "Backups"
+UPDATE_OK = DATA_DIR / "update_ok.txt"            # 画面が出たら書く(入れかえバッチが「起動できた」と知るため)
+UPDATE_BACK = DATA_DIR / "update_rollback.txt"    # 前の版にもどしたとき、だめだった版の番号が入る
 MAX_BACKUPS = 20
 BACKUP_NAME = re.compile(r"^\d{8}-\d{6}-\d{6}\.ahk$")
 DEFAULT_STOP_KEY = "Ctrl+Alt+F12"
@@ -166,6 +168,7 @@ class Api:
         self._update = {"state": "none", "available": False, "version": "", "verified": False,
                         "progress": 0, "error": "", "asset_url": "", "page_url": "", "sha256": "", "notes": ""}
         self._quit = lambda: os._exit(0)
+        self._read_rollback()
         self._sync_folder()
 
     # ---------- 内部の道具
@@ -312,6 +315,7 @@ class Api:
             "hotkey_ok": self._hk.ok,
             "update": self._update_public(),
             "whats_new": self._whats_new(),
+            "rolled_back": self._rolled_back,
         }
         state["rev"] = hashlib.md5(json.dumps(state, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         return state
@@ -768,12 +772,45 @@ class Api:
             return {"version": p["version"], "notes": p.get("notes", "")[:3000]}
         return None
 
+    def _read_rollback(self):
+        """入れかえバッチが前の版にもどしていたら、その版をおぼえる(自動では、もうすすめない)"""
+        self._rolled_back = ""
+        try:
+            ver = UPDATE_BACK.read_text(encoding="ascii", errors="replace").strip()
+        except OSError:
+            return
+        if not re.fullmatch(r"\d+(\.\d+)*", ver) or not updater.is_newer(ver, APP_VERSION):
+            return
+        self._rolled_back = ver
+        st = self._data["settings"]
+        if st.get("bad_version") != ver or "pending_notes" in st:
+            st["bad_version"] = ver
+            st.pop("pending_notes", None)
+            save_data(self._data)
+
+    def ack_rollback(self):
+        self._rolled_back = ""
+        try:
+            UPDATE_BACK.unlink()
+        except OSError:
+            pass
+        return {"ok": True}
+
+    def boot_ok(self):
+        """画面がちゃんと出たら呼ばれる。入れかえバッチは、これを見て「成功」と決める"""
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            UPDATE_OK.write_text(APP_VERSION, encoding="ascii")
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True}
+
     def ack_whats_new(self):
         self._data["settings"].pop("pending_notes", None)
         save_data(self._data)
         return {"ok": True}
 
-    def check_update(self):
+    def check_update(self, manual=False):
         repo = self._data["settings"].get("update_repo", "")
         u = self._update
         if u["state"] in ("downloading", "ready"):
@@ -784,6 +821,9 @@ class Api:
         r = updater.check(repo, APP_VERSION)
         if not r["ok"]:
             u.update(state="error", available=False, error=r["error"])
+        elif r["available"] and not manual and r["version"] == self._data["settings"].get("bad_version"):
+            # 前に起動できなかった版は、自分からはすすめない(「いま調べる」を押したときだけ出す)
+            u.update(state="idle", available=False, error="", version=r["version"], page_url=r["page_url"])
         elif r["available"]:
             u.update(state="idle", available=True, version=r["version"], verified=bool(r["sha256"]), error="",
                      asset_url=r["asset_url"], page_url=r["page_url"], sha256=r["sha256"], progress=0, notes=r["notes"])
@@ -830,12 +870,23 @@ class Api:
             u.update(state="error", error=r["error"])
             return
         try:
+            shutil.copy2(cur, cur + ".bak")               # もどせるように、いまの版の控えを1つ残す
+        except OSError as e:
+            try:
+                os.remove(new)
+            except OSError:
+                pass
+            u.update(state="error", error=f"いまの版の控えを作れなかったので、入れかえませんでした。\n{e}")
+            return
+        try:
             self._stop_all()
+            self.ack_rollback()
             self._data["settings"]["pending_notes"] = {"version": u["version"], "notes": u.get("notes", "")}
             save_data(self._data)
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             bat = DATA_DIR / "update.bat"
-            script = updater.swap_script(new, cur, os.getpid(), str(DATA_DIR / "update.log"))
+            script = updater.swap_script(new, cur, os.getpid(), str(DATA_DIR / "update.log"),
+                                         str(UPDATE_OK), str(UPDATE_BACK), u["version"])
             bat.write_bytes(script.encode("cp932", errors="replace"))     # write_text だと改行が \r\r\n になって、バッチがこわれる
             u.update(state="ready")
             # PyInstaller の「onefile」から開きなおすとき、前の一時フォルダの目印を引きつがないようにする

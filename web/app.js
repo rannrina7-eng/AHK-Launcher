@@ -820,6 +820,19 @@ async function whatsNewDialog() {
   try { await api().ack_whats_new(); } catch (e) { /* ignore */ }
 }
 
+let rollbackShown = false;
+async function rollbackDialog() {
+  const v = S.rolled_back;
+  if (!v || rollbackShown) return;
+  rollbackShown = true;
+  await openDialog({
+    title: '前の版にもどしました', width: 520,
+    bodyHtml: `<p class="msg">新しい版 v${esc(v)} がうまく起動しなかったので、自動で前の版にもどしました。<br>マクロや設定は、そのままです。<br><br>次の新しい版が出たら、また右上でお知らせします。</p>`,
+    buttons: [{ label: 'OK', cls: 'green', primary: true, value: 'ok' }],
+  });
+  try { await api().ack_rollback(); } catch (e) { /* ignore */ }
+}
+
 async function updateDialog() {
   const u = S.update || {};
   if (!u.available || u.state === 'downloading' || u.state === 'ready') return;
@@ -863,6 +876,7 @@ async function refreshState(force = false) {
     renderPill();
     renderUpdate();
     if (S.whats_new && !whatsNewShown) whatsNewDialog();
+    if (S.rolled_back && !rollbackShown) rollbackDialog();
     if (current.page === 'home') renderLibrary();
     else if (current.page === 'detail') {
       const m = macroById(current.id);
@@ -1147,7 +1161,7 @@ async function settingsDialog() {
         else if (e.target.closest('#st-upcheck')) {
           const msg = $('#st-upmsg', main);
           msg.textContent = '調べています…';
-          const u = await api().check_update(); await refreshState(true);
+          const u = await api().check_update(true); await refreshState(true);
           msg.textContent = u.error ? u.error : (u.available ? `新しい版 v${u.version} があります!(右上のボタンから入れかえできます)` : (S.settings.update_repo ? 'いまが、いちばん新しい版です。' : '更新元の名前を入れてね。'));
         }
         else if (e.target.closest('#st-font-reset')) { $('#st-font', main).value = FONT_DEFAULT; setSetting({ font: '' }); }
@@ -1290,6 +1304,7 @@ async function boot() {
   await show({ page: 'home', id: null });
   updateNavButtons();
   document.body.classList.add('ready');
+  try { await api().boot_ok(); } catch (e) { /* ignore */ }
   setInterval(() => { refreshState().catch(() => {}); }, 1000);
   checkUpdate();
   setInterval(checkUpdate, 3600 * 1000);

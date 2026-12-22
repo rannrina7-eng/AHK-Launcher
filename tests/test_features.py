@@ -10,11 +10,21 @@ if grep -q BOOM "$last"; then echo "Error: bad line 3"; exit 2; fi
 if grep -q QUIET "$last"; then exit 0; fi
 sleep 30
 """
+FAKE_PY = """import sys, time
+t = open(sys.argv[-1], encoding="utf-8-sig").read()
+if "BOOM" in t: print("Error: bad line 3"); sys.exit(2)
+if "QUIET" not in t: time.sleep(5)
+"""
 
 @pytest.fixture
 def api(tmp_path):
-    exe = tmp_path / "fake-ahk"
-    exe.write_text(FAKE); exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":                                   # Windows は sh を動かせないので、.cmd から Python のにせものを呼ぶ
+        (tmp_path / "fake.py").write_text(FAKE_PY)
+        exe = tmp_path / "fake-ahk.cmd"
+        exe.write_text(f'@"{sys.executable}" "{tmp_path / "fake.py"}" %*\n')
+    else:
+        exe = tmp_path / "fake-ahk"
+        exe.write_text(FAKE); exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     a = A.Api()
     a.save_settings({"v2": str(exe), "v1": str(exe)})
     a._write_lnk = lambda lnk, *args: open(lnk, "w").write(json.dumps(args))

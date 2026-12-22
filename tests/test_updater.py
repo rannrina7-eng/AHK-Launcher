@@ -109,3 +109,32 @@ def test_swap_script():
     import re
     for block in re.findall(r"\(([^()]*)\)", s.replace("(goto)", "")):
         assert "%n%" not in block
+
+
+# ---- 本物のバッチを動かす(Windows だけ)。アプリのかわりに、Windows の小さな exe をつかう
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+@pytest.mark.parametrize("starts_ok", [True, False])
+def test_swap_and_rollback_for_real(tmp_path, starts_ok):
+    import shutil, subprocess, time
+    from pathlib import Path
+    sysd = Path(os.environ["SystemRoot"]) / "System32"
+    d = tmp_path / "ためし フォルダ"; d.mkdir()
+    cur, new, bak = d / "Fake App.exe", d / "Fake App.exe.new", d / "Fake App.exe.bak"
+    log, ok, back, bat = d / "update.log", d / "ok.txt", d / "back.txt", d / "update.bat"
+    shutil.copyfile(sysd / "HOSTNAME.EXE", cur); shutil.copyfile(cur, bak); shutil.copyfile(sysd / "whoami.exe", new)
+    old_b, new_b = cur.read_bytes(), new.read_bytes()
+    ok.write_text("stale")                                   # 前の回の印がのこっていても、だまされない
+    s = updater.swap_script(str(new), str(cur), 1, str(log), str(ok), str(back), "9.9.9", wait=3)
+    bat.write_bytes(s.encode("cp932"))
+    p = subprocess.Popen(["cmd", "/c", str(bat)], creationflags=0x08000200, close_fds=True)
+    if starts_ok:
+        t = time.time()
+        while time.time() - t < 10 and not (log.exists() and b"launched" in log.read_bytes()): time.sleep(.05)
+        ok.write_text("9.9.9")
+    p.wait(40)
+    text = log.read_text("cp932")
+    if starts_ok:
+        assert "started OK" in text and cur.read_bytes() == new_b and bak.read_bytes() == old_b and not back.exists()
+    else:
+        assert "rolled back" in text and cur.read_bytes() == old_b and back.read_text().strip() == "9.9.9"
+    assert not bat.exists()
