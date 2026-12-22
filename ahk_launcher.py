@@ -25,7 +25,7 @@ import hotkey
 import updater
 
 APP_NAME = "AHK Launcher"
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.6.1"
 DEFAULT_UPDATE_REPO = "rannrina7-eng/AHK-Launcher"   # 新しい版をくばっている場所(GitHub)
 BG = "#16181c"
 DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "AHKLauncher"
@@ -93,6 +93,8 @@ def load_data():
             loaded = json.loads(DATA_FILE.read_text(encoding="utf-8"))
             data["settings"].update(loaded.get("settings", {}))
             data["macros"] = loaded.get("macros", [])
+            if not data["settings"].get("update_repo"):      # 前の版が「空っぽ」を保存していても、初めの場所を使う
+                data["settings"]["update_repo"] = DEFAULT_UPDATE_REPO
     except Exception:
         pass
     return data
@@ -643,7 +645,7 @@ class Api:
             repo = str(s.get("update_repo", "")).strip()
             if repo and not updater.valid_repo(repo):
                 return {"ok": False, "error": "更新元の名前が正しくありません。\n(例: ユーザー名/リポジトリ名)"}
-            st["update_repo"] = repo
+            st["update_repo"] = repo or DEFAULT_UPDATE_REPO
             self._update["state"] = "none"
             self._update["available"] = False
         save_data(self._data)

@@ -991,7 +991,7 @@ function paneHtml(k, env) {
     <button class="btn" id="st-open-data">${ic('folder', 16)}設定データの場所を開く</button>
     <div class="st-hr"></div>
     <h2 style="margin:0 0 6px">アップデート</h2>
-    <p class="hint" style="color:var(--sub);font-size:12px;line-height:1.8;margin:0">新しい版をくばっている場所(GitHub)の名前です。<br>例: <b>ユーザー名/リポジトリ名</b>。からっぽだと、アップデートは しません。</p>
+    <p class="hint" style="color:var(--sub);font-size:12px;line-height:1.8;margin:0">新しい版をくばっている場所(GitHub)の名前です。<br>例: <b>ユーザー名/リポジトリ名</b>。からっぽにすると、初めの場所(rannrina7-eng/AHK-Launcher)にもどります。</p>
     <div class="frow"><input id="st-repo" type="text" value="${esc(st.update_repo || '')}" placeholder="ユーザー名/リポジトリ名" autocomplete="off"><button class="btn" id="st-upcheck">${ic('download', 16)}いま調べる</button></div>
     <p class="hint" id="st-upmsg" style="color:var(--sub);font-size:12px;line-height:1.8;margin:0"></p>
   </div>`;

@@ -30,7 +30,12 @@ def test_update_repo_validation_and_none():
     api = A.Api()
     assert not api.save_settings({"update_repo": "../x"})["ok"]
     assert api.save_settings({"update_repo": ""})["ok"]
-    assert api.get_state()["update"]["state"] == "none"
+    assert api.get_state()["settings"]["update_repo"] == A.DEFAULT_UPDATE_REPO   # 空 → 初めの場所
+    assert api.get_state()["update"]["state"] == "none"       # まだ調べていない
+
+def test_empty_saved_repo_falls_back_to_default():
+    A.save_data({"settings": {"update_repo": ""}, "macros": []})
+    assert A.load_data()["settings"]["update_repo"] == A.DEFAULT_UPDATE_REPO
 
 def test_check_update_and_install_guard(monkeypatch):
     payload = b"x" * 10
