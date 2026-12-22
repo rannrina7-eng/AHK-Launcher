@@ -55,7 +55,9 @@ def check(repo, current, api_base="https://api.github.com"):
     if not is_newer(ver, current):
         return out
     assets = rel.get("assets") or []
-    exe = next((a for a in assets if str(a.get("name", "")).lower().endswith(".exe")), None)
+    # Releases には、はじめて入れる人用の「Setup」ものっている。入れかえに使うのは、アプリ本体のほうだけ
+    exe = next((a for a in assets if str(a.get("name", "")).lower().endswith(".exe")
+                and "setup" not in str(a.get("name", "")).lower()), None)
     if not exe:
         return out
     out["available"], out["asset_url"] = True, str(exe.get("browser_download_url", ""))

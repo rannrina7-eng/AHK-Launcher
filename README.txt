@@ -1,4 +1,13 @@
-AHK Launcher(ウェブ版)  バージョン 0.6.4
+AHK Launcher(ウェブ版)  バージョン 0.7.0
+
+【アプリを入れる(ふつうは、これだけ)】
+  1. https://github.com/rannrina7-eng/AHK-Launcher/releases/latest を開く
+  2. AHK-Launcher_Setup.exe をダウンロードして、開く
+     ※ 「WindowsによってPCが保護されました」と出たら、「詳細情報」→「実行」(署名がないアプリなので出ます)
+  3. スタートメニューで「AHK Launcher」を探して開く。右クリックでタスクバーにピン留めもできます
+  ・消すとき:Windows の 設定 → アプリ → インストールされているアプリ → AHK Launcher → アンインストール
+    マクロと設定は残ります(%APPDATA%\AHKLauncher)
+  ・AHK-Launcher.exe のほうは、入れずに使いたい人と、右上のアップデート用です
 
 【ためしに動かす(exeを作る前に)】
   1. Python を入れる(インストールのとき「Add Python to PATH」にチェック)
@@ -59,6 +68,8 @@ AHK Launcher(ウェブ版)  バージョン 0.6.4
   ai_client.py ..... AIにお願いする係
   hotkey.py ........ 「ぜんぶ止める」キーの係
   updater.py ....... アップデートの係
+  installer.iss .... インストーラーの設計図(Inno Setup)
+  app.ico .......... アプリのアイコン
   tests フォルダ ... 動作チェック(pytest)
   web フォルダ ..... 見た目(index.html / style.css / app.js)
   old_tk_version ... 前のバージョン(もしものときの予備)

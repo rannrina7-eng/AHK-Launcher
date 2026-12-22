@@ -25,9 +25,11 @@ import hotkey
 import updater
 
 APP_NAME = "AHK Launcher"
-APP_VERSION = "0.6.4"
+APP_VERSION = "0.7.0"
 DEFAULT_UPDATE_REPO = "rannrina7-eng/AHK-Launcher"   # 新しい版をくばっている場所(GitHub)
 BG = "#16181c"
+MUTEX_NAME = "AHKLauncher_Running"      # installer.iss の AppMutex と同じ名前にする
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0F1C52-7C1E-4E0B-9A55-3D1C2F7A9E41}_is1"   # installer.iss の AppId + _is1
 DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "AHKLauncher"
 DATA_FILE = DATA_DIR / "data.json"
 DEFAULT_MACRO_DIR = DATA_DIR / "Macros"
@@ -803,7 +805,47 @@ class Api:
             UPDATE_OK.write_text(APP_VERSION, encoding="ascii")
         except OSError as e:
             return {"ok": False, "error": str(e)}
+        if self._is_installed():
+            threading.Thread(target=self._sync_install, daemon=True).start()
         return {"ok": True}
+
+    # ---------- インストーラーで入れたとき
+    def _is_installed(self):
+        """いま動いているのが、インストーラーで入れた exe か"""
+        if os.name != "nt" or not getattr(sys, "frozen", False):
+            return False
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as k:
+                loc = winreg.QueryValueEx(k, "InstallLocation")[0]
+            return os.path.normcase(os.path.normpath(loc)) == os.path.normcase(os.path.dirname(sys.executable))
+        except OSError:
+            return False
+
+    def _sync_install(self):
+        """右上のボタンで入れかえたあとも、Windows の設定に出る版の番号を合わせる。
+        前に別の場所の exe で作ったマクロのショートカットは、いまの exe に向けなおす"""
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY, 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
+                if winreg.QueryValueEx(k, "DisplayVersion")[0] != APP_VERSION:
+                    winreg.SetValueEx(k, "DisplayVersion", 0, winreg.REG_SZ, APP_VERSION)
+        except OSError:
+            pass
+        st = self._data["settings"]
+        if st.get("shortcut_exe") == sys.executable:
+            return
+        done = True
+        for m in list(self._data["macros"]):
+            f = m.get("shortcut_file", "")
+            if m.get("shortcut") and f and is_inside(f, self._shortcut_dir()) and os.path.exists(f):
+                try:
+                    self._write_lnk(f, *self._lnk_args(m))
+                except Exception:
+                    done = False
+        if done:
+            st["shortcut_exe"] = sys.executable
+            save_data(self._data)
 
     def ack_whats_new(self):
         self._data["settings"].pop("pending_notes", None)
@@ -941,6 +983,12 @@ class Api:
         lnk = d / f"{base}.lnk"
         if lnk.exists():
             lnk = d / f"{base} ({m['id'][:4]}).lnk"
+        self._write_lnk(lnk, *self._lnk_args(m))
+        m["shortcut"], m["shortcut_file"] = True, str(lnk)
+        save_data(self._data)
+
+    def _lnk_args(self, m):
+        """ショートカットの中身(動かす exe、引数、フォルダ、アイコン、説明)"""
         icon_path = m.get("icon", "")
         if getattr(sys, "frozen", False):
             target, args = sys.executable, f"--run {m['id']}"
@@ -950,9 +998,7 @@ class Api:
             target = str(pyw if pyw.exists() else sys.executable)
             args = f'"{Path(__file__).resolve()}" --run {m["id"]}'
             icon = icon_path if icon_path.lower().endswith(".ico") and os.path.exists(icon_path) else ""
-        self._write_lnk(lnk, target, args, os.path.dirname(m["path"]), icon, f"{m['name']} (AHK Launcher)")
-        m["shortcut"], m["shortcut_file"] = True, str(lnk)
-        save_data(self._data)
+        return target, args, os.path.dirname(m["path"]), icon, f"{m['name']} (AHK Launcher)"
 
     def set_shortcut(self, macro_id, on):
         m = self._get(macro_id)
@@ -1028,6 +1074,19 @@ def _message_box(text):
         print(text)
 
 
+def _hold_mutex():
+    """動いているあいだ印を出しておく(インストーラーが「先にアプリをとじてね」と言えるように)"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        f = ctypes.windll.kernel32.CreateMutexW
+        f.restype, f.argtypes = ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+        return f(None, 0, MUTEX_NAME)
+    except Exception:
+        return None
+
+
 def _window_bg(theme):
     """画面が出る前の背景色(テーマと同じ色にして、ちらつきを防ぐ)"""
     if theme == "system":
@@ -1053,6 +1112,7 @@ def main():
     except Exception as e:
         _message_box(f"pywebview が見つかりません。\n{e}")
         return
+    _mutex = _hold_mutex()                        # noqa: F841(アプリがおわるまで持っておく)
     api = Api()
     index = os.path.join(resource_path("web"), "index.html")
     window = webview.create_window(

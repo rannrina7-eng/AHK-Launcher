@@ -163,3 +163,20 @@ def test_no_swap_when_backup_fails(monkeypatch):
     api._do_update()
     assert api._update["state"] == "error" and "控え" in api._update["error"] and not quits
     assert open(exe, "rb").read() == b"old" and not os.path.exists(exe + ".new")
+
+def test_installer_ids_match_app():
+    iss = open(os.path.join(os.path.dirname(A.__file__), "installer.iss"), encoding="utf-8-sig").read()
+    guid = A.UNINSTALL_KEY.split("\\")[-1][:-len("_is1")]
+    assert "AppId={" + guid in iss and "AppMutex=" + A.MUTEX_NAME in iss
+
+def test_shortcuts_move_to_installed_exe(monkeypatch):
+    api = A.Api()
+    d = api._shortcut_dir(); d.mkdir(parents=True, exist_ok=True)
+    lnk = d / "x.lnk"; lnk.write_text("old")
+    api._data["macros"] = [{"id": "m1", "name": "x", "path": "C:/m/x.ahk", "shortcut": True, "shortcut_file": str(lnk)},
+                           {"id": "m2", "name": "y", "path": "C:/m/y.ahk"}]
+    monkeypatch.setattr(sys, "frozen", True, raising=False); monkeypatch.setattr(sys, "executable", "C:/new/AHK Launcher.exe")
+    calls = []; api._write_lnk = lambda *a: calls.append(a)
+    api._sync_install(); api._sync_install()                 # 2回目は、もう直してあるので何もしない
+    assert len(calls) == 1 and calls[0][1] == "C:/new/AHK Launcher.exe" and calls[0][2] == "--run m1"
+    assert not api._is_installed()

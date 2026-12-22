@@ -138,3 +138,10 @@ def test_swap_and_rollback_for_real(tmp_path, starts_ok):
     else:
         assert "rolled back" in text and cur.read_bytes() == old_b and back.read_text().strip() == "9.9.9"
     assert not bat.exists()
+
+def test_check_skips_setup_exe(server):
+    def r(b):
+        x = rel(b); x["assets"].insert(0, {"name": "AHK-Launcher_Setup.exe", "browser_download_url": b + "/setup.exe", "digest": "sha256:" + "0" * 64}); return x
+    server["release"] = r
+    got = updater.check("u/r", "0.4.0", api_base=server["base"])
+    assert got["available"] and got["asset_url"].endswith("/a.exe") and got["sha256"] == SHA

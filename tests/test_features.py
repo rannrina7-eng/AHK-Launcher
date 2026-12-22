@@ -98,7 +98,7 @@ def test_error_captured_and_cleared(api):
 
 def test_quiet_exit_is_not_error_and_stop_is_not_error(api):
     m = new(api, "QUIET\n")
-    api.start(m["id"]); time.sleep(0.5); api.get_state()
+    api.start(m["id"]); assert wait(lambda: api.get_state()["running"] == 0)
     assert not api._errors
     m2 = new(api, "F1::Click\n", name="ながい")
     api.start(m2["id"]); assert api.get_state()["running"] == 1
