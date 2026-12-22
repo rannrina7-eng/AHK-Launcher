@@ -11,22 +11,31 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
+import time
+from datetime import datetime
 import uuid
 from pathlib import Path
 
 import ai_client
+import hotkey
 import updater
 
 APP_NAME = "AHK Launcher"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 DEFAULT_UPDATE_REPO = "rannrina7-eng/AHK-Launcher"   # 新しい版をくばっている場所(GitHub)
 BG = "#16181c"
 DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "AHKLauncher"
 DATA_FILE = DATA_DIR / "data.json"
 DEFAULT_MACRO_DIR = DATA_DIR / "Macros"
+BACKUP_DIR = DATA_DIR / "Backups"
+MAX_BACKUPS = 20
+BACKUP_NAME = re.compile(r"^\d{8}-\d{6}-\d{6}\.ahk$")
+DEFAULT_STOP_KEY = "Ctrl+Alt+F12"
+SORTS = ("name", "added", "recent", "fav")
 
 TEMPLATES = {
     "v2": (
@@ -76,7 +85,7 @@ def load_data():
         "settings": {"v1": "", "v2": "", "default_version": "v1", "macro_dir": "",
                      "font": "", "performance": False, "new_version": "v2",
                      "theme": "dark", "accent": "green",
-                     "update_repo": DEFAULT_UPDATE_REPO, "ai_model": ai_client.DEFAULT_MODEL, "ai_key": ""},
+                     "update_repo": DEFAULT_UPDATE_REPO, "stop_hotkey": DEFAULT_STOP_KEY, "sort": "name", "ai_model": ai_client.DEFAULT_MODEL, "ai_key": ""},
         "macros": [],
     }
     try:
@@ -144,6 +153,9 @@ class Api:
     def __init__(self):
         self._data = load_data()
         self._procs = {}            # id -> Popen
+        self._outs = {}             # id -> (出力のかけら, 読み取りスレッド)
+        self._errors = {}           # id -> 直前に出たエラーの文章
+        self._hk = hotkey.Listener(lambda: self._stop_all())
         self._window = None
         self._dirty = False         # コードの画面に、保存していない変更があるか
         self._ver_cache = {}
@@ -166,9 +178,27 @@ class Api:
 
     def _poll_procs(self):
         for i in [i for i, p in self._procs.items() if p.poll() is not None]:
-            del self._procs[i]
+            p = self._procs.pop(i)
+            chunks, th = self._outs.pop(i, ([], None))
+            if th:
+                th.join(0.5)
+            text = _decode_out(b"".join(chunks)).strip()
+            if p.returncode not in (0, None) and text:
+                self._errors[i] = text[-1500:]
+
+    @staticmethod
+    def _reader(proc, chunks):
+        total = 0
+        try:
+            for line in iter(proc.stdout.readline, b""):
+                if total < 20000:
+                    chunks.append(line)
+                    total += len(line)
+        except Exception:
+            pass
 
     def _stop(self, macro_id):
+        self._outs.pop(macro_id, None)
         proc = self._procs.pop(macro_id, None)
         if proc and proc.poll() is None:
             try:
@@ -220,7 +250,7 @@ class Api:
             rel = p.relative_to(folder)
             self._data["macros"].append({
                 "id": uuid.uuid4().hex, "name": p.stem, "path": str(p), "version": "auto",
-                "group": rel.parts[0] if len(rel.parts) > 1 else "", "icon": "",
+                "group": rel.parts[0] if len(rel.parts) > 1 else "", "icon": "", "added": time.time(),
             })
             changed = True
         if changed:
@@ -266,6 +296,9 @@ class Api:
                 "version": m.get("version", "auto"), "resolved": self._resolved_version(m),
                 "group": m.get("group", ""), "icon": m.get("icon", ""),
                 "running": m["id"] in self._procs, "managed": self._in_dir(m["path"]),
+                "fav": bool(m.get("fav")), "last_run": m.get("last_run", 0), "added": m.get("added", 0),
+                "shortcut": bool(m.get("shortcut")) and os.path.exists(m.get("shortcut_file", "")),
+                "error": self._errors.get(m["id"], ""),
             })
         s = self._data["settings"]
         state = {
@@ -273,7 +306,8 @@ class Api:
             "macro_dir": str(self._macro_dir()),
             "running": len(self._procs),
             "settings": {k: s.get(k) for k in ("v1", "v2", "default_version", "macro_dir", "font", "performance",
-                                               "new_version", "theme", "accent", "update_repo")},
+                                               "new_version", "theme", "accent", "update_repo", "stop_hotkey", "sort")},
+            "hotkey_ok": self._hk.ok,
             "update": self._update_public(),
         }
         state["rev"] = hashlib.md5(json.dumps(state, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
@@ -283,6 +317,10 @@ class Api:
         m = self._get(macro_id)
         if not m:
             return {"ok": False, "error": "マクロが見つかりません。"}
+        return self._launch(m, capture=True)
+
+    def _launch(self, m, capture):
+        """capture=True: エラーを受け取れる形で動かす(アプリの画面から)。False: そのまま動かす(ショートカットから)"""
         path = m["path"]
         if not os.path.exists(path):
             return {"ok": False, "error": f"ファイルが見つかりません:\n{path}"}
@@ -292,10 +330,48 @@ class Api:
         exe = self._resolve_exe(ver)
         if not exe:
             return {"ok": False, "error": f"AutoHotkey {ver} が見つかりません。\n左下の「設定」で exe を選んでください。"}
+        self._errors.pop(m["id"], None)
         try:
-            self._procs[macro_id] = subprocess.Popen([exe, "/force", path], cwd=os.path.dirname(path))
+            if capture:
+                flag = "/ErrorStdOut=UTF-8" if ver == "v2" else "/ErrorStdOut"
+                proc = subprocess.Popen([exe, "/force", flag, path], cwd=os.path.dirname(path),
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                chunks = []
+                th = threading.Thread(target=self._reader, args=(proc, chunks), daemon=True)
+                th.start()
+                self._procs[m["id"]] = proc
+                self._outs[m["id"]] = (chunks, th)
+            else:
+                subprocess.Popen([exe, "/force", path], cwd=os.path.dirname(path))
         except Exception as e:
             return {"ok": False, "error": f"起動できませんでした:\n{e}"}
+        m["last_run"] = time.time()
+        save_data(self._data)
+        return {"ok": True}
+
+    def run_headless(self, macro_id):
+        """ショートカットから呼ばれる:画面を出さずに、マクロだけ動かす"""
+        m = self._get(macro_id)
+        if not m:
+            return {"ok": False, "error": "マクロが見つかりません。(ライブラリから消されたかもしれません)"}
+        return self._launch(m, capture=False)
+
+    def stop_all(self):
+        self._poll_procs()
+        n = len(self._procs)
+        self._stop_all()
+        return {"ok": True, "count": n}
+
+    def clear_error(self, macro_id):
+        self._errors.pop(macro_id, None)
+        return {"ok": True}
+
+    def set_favorite(self, macro_id, on):
+        m = self._get(macro_id)
+        if not m:
+            return {"ok": False, "error": "マクロが見つかりません。"}
+        m["fav"] = bool(on)
+        save_data(self._data)
         return {"ok": True}
 
     def stop(self, macro_id):
@@ -320,7 +396,7 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def create_macro(self, name, version="v2", group=""):
+    def create_macro(self, name, version="v2", group="", shortcut=False):
         """新しい .ahk をつくって、ライブラリに入れる"""
         name = (name or "").strip() or "新しいマクロ"
         version = version if version in TEMPLATES else "v2"
@@ -341,11 +417,16 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": f"ファイルを作れませんでした:\n{e}"}
         macro = {"id": uuid.uuid4().hex, "name": name, "path": str(path), "version": version,
-                 "group": group if gname else "", "icon": ""}
+                 "group": group if gname else "", "icon": "", "added": time.time()}
         self._data["macros"].append(macro)
         self._data["settings"]["new_version"] = version
         save_data(self._data)
-        return {"ok": True, "id": macro["id"]}
+        out = {"ok": True, "id": macro["id"]}
+        if shortcut:
+            r = self.set_shortcut(macro["id"], True)
+            if not r["ok"]:
+                out["shortcut_error"] = r["error"]
+        return out
 
     def add_existing(self, fields):
         path = str(fields.get("path", "")).strip()
@@ -358,7 +439,8 @@ class Api:
             return {"ok": False, "error": "そのファイルは、もう登録されています。"}
         macro = {"id": uuid.uuid4().hex, "name": name, "path": path,
                  "version": fields.get("version") if fields.get("version") in ("auto", "v1", "v2") else "auto",
-                 "group": str(fields.get("group", "")).strip(), "icon": str(fields.get("icon", "")).strip()}
+                 "group": str(fields.get("group", "")).strip(), "icon": str(fields.get("icon", "")).strip(),
+                 "added": time.time()}
         self._data["macros"].append(macro)
         save_data(self._data)
         return {"ok": True, "id": macro["id"]}
@@ -371,12 +453,15 @@ class Api:
         path = str(fields.get("path", "")).strip()
         if not name or not path:
             return {"ok": False, "error": "名前とファイルを入れてください。"}
+        renamed = m["name"] != name
         m["name"], m["path"] = name, path
         if fields.get("version") in ("auto", "v1", "v2"):
             m["version"] = fields["version"]
         m["group"] = str(fields.get("group", "")).strip()
         m["icon"] = str(fields.get("icon", "")).strip()
         save_data(self._data)
+        if m.get("shortcut"):
+            self._apply_shortcut(m)
         return {"ok": True}
 
     def delete_macro(self, macro_id):
@@ -384,6 +469,8 @@ class Api:
         if not m:
             return {"ok": True}
         self._stop(macro_id)
+        self._remove_shortcut(m)
+        shutil.rmtree(BACKUP_DIR / m["id"], ignore_errors=True)
         if self._in_dir(m["path"]):
             # 置き場所のフォルダの中のファイルは、ファイル自体を消さないと、また自動で出てきてしまう
             try:
@@ -405,6 +492,10 @@ class Api:
             raw = Path(m["path"]).read_bytes()
         except Exception as e:
             return {"ok": False, "error": f"{m['path']}\n\n{e}"}
+        return self._decode(raw)
+
+    @staticmethod
+    def _decode(raw):
         if raw.startswith(b"\xef\xbb\xbf"):
             enc, text = "utf-8-sig", raw.decode("utf-8-sig", errors="replace")
         else:
@@ -415,6 +506,45 @@ class Api:
         crlf = "\r\n" in text
         text = text.replace("\r\n", "\n")
         return {"ok": True, "text": text, "enc": enc, "crlf": crlf, "was_ascii": text.isascii()}
+
+    # ---------- 編集まえの自動バックアップ
+    def _backup(self, m):
+        try:
+            p = Path(m["path"])
+            if not p.is_file():
+                return
+            d = BACKUP_DIR / m["id"]
+            d.mkdir(parents=True, exist_ok=True)
+            old = p.read_bytes()
+            files = sorted(d.glob("*.ahk"))
+            if files and files[-1].read_bytes() == old:
+                return
+            (d / (datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".ahk")).write_bytes(old)
+            for f in sorted(d.glob("*.ahk"))[:-MAX_BACKUPS]:
+                f.unlink()
+        except Exception:
+            pass
+
+    def list_backups(self, macro_id):
+        items = []
+        d = BACKUP_DIR / macro_id
+        if d.is_dir():
+            for f in sorted(d.glob("*.ahk"), reverse=True):
+                if not BACKUP_NAME.match(f.name):
+                    continue
+                t = datetime.strptime(f.name[:15], "%Y%m%d-%H%M%S")
+                raw = f.read_bytes()
+                items.append({"name": f.name, "time": t.strftime("%Y-%m-%d %H:%M:%S"), "size": len(raw),
+                              "lines": raw.count(b"\n") + 1})
+        return {"ok": True, "items": items}
+
+    def read_backup(self, macro_id, name):
+        if not BACKUP_NAME.match(str(name)) or not self._get(macro_id):
+            return {"ok": False, "error": "バックアップが見つかりません。"}
+        try:
+            return self._decode((BACKUP_DIR / macro_id / name).read_bytes())
+        except Exception as e:
+            return {"ok": False, "error": f"読めませんでした:\n{e}"}
 
     def write_file(self, macro_id, text, enc="utf-8", crlf=False, was_ascii=True, force_utf8=False):
         m = self._get(macro_id)
@@ -434,6 +564,8 @@ class Api:
             return {"ok": False, "code": "encode",
                     "error": "いまの文字コード(Shift_JIS)では保存できない文字が入っています。"}
         try:
+            if os.path.exists(m["path"]) and Path(m["path"]).read_bytes() != data:
+                self._backup(m)
             Path(m["path"]).write_bytes(data)
         except Exception as e:
             return {"ok": False, "error": f"保存できませんでした:\n{e}"}
@@ -499,6 +631,14 @@ class Api:
             st["theme"] = s["theme"]
         if s.get("accent") in ("green", "blue", "purple", "pink", "orange"):
             st["accent"] = s["accent"]
+        if s.get("sort") in SORTS:
+            st["sort"] = s["sort"]
+        if "stop_hotkey" in s:
+            spec = str(s.get("stop_hotkey", "")).strip()
+            if spec and not hotkey.parse(spec):
+                return {"ok": False, "error": "そのキーの書き方は使えません。\n例: Ctrl+Alt+F12  (Ctrl / Alt / Shift / Win を1つ以上 + キー)"}
+            st["stop_hotkey"] = hotkey.normalize(spec) if spec else ""
+            self.start_hotkey()
         if "update_repo" in s:
             repo = str(s.get("update_repo", "")).strip()
             if repo and not updater.valid_repo(repo):
@@ -630,6 +770,92 @@ class Api:
             return
         self._quit()
 
+    def ai_fix(self, macro_id):
+        """エラーが出たマクロを、AIに直してもらう"""
+        err = self._errors.get(macro_id, "")
+        if not err:
+            return {"ok": False, "code": "", "error": "直すエラーがありません。"}
+        prompt = ("このマクロを動かしたら、次のエラーが出ました。エラーの原因を直した、コード全文を返してください。\n\n【エラー】\n" + err)
+        return self.ai_generate(macro_id, prompt, True)
+
+    # ---------- マクロごとのショートカット(スタートメニュー)
+    def _shortcut_dir(self):
+        return DATA_DIR.parent / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "AHK Launcher"
+
+    def _write_lnk(self, lnk, target, args, workdir, icon, desc):
+        if os.name != "nt":
+            raise OSError("ショートカットは Windows だけで作れます。")
+        ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AHKL_LNK);"
+              "$s.TargetPath=$env:AHKL_TARGET;$s.Arguments=$env:AHKL_ARGS;$s.WorkingDirectory=$env:AHKL_WD;"
+              "if($env:AHKL_ICON){$s.IconLocation=$env:AHKL_ICON};$s.Description=$env:AHKL_DESC;$s.Save()")
+        env = {**os.environ, "AHKL_LNK": str(lnk), "AHKL_TARGET": target, "AHKL_ARGS": args,
+               "AHKL_WD": workdir, "AHKL_ICON": icon, "AHKL_DESC": desc}
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                           env=env, capture_output=True, timeout=30, creationflags=0x08000000)
+        if r.returncode != 0 or not Path(lnk).exists():
+            raise OSError(_decode_out(r.stderr).strip() or "ショートカットを作れませんでした。")
+
+    def _remove_shortcut(self, m):
+        f = m.get("shortcut_file", "")
+        if f and is_inside(f, self._shortcut_dir()):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        m["shortcut"], m["shortcut_file"] = False, ""
+
+    def _apply_shortcut(self, m):
+        self._remove_shortcut(m)
+        d = self._shortcut_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        base = safe_filename(m["name"]) or "マクロ"
+        lnk = d / f"{base}.lnk"
+        if lnk.exists():
+            lnk = d / f"{base} ({m['id'][:4]}).lnk"
+        icon_path = m.get("icon", "")
+        if getattr(sys, "frozen", False):
+            target, args = sys.executable, f"--run {m['id']}"
+            icon = icon_path if icon_path.lower().endswith(".ico") and os.path.exists(icon_path) else sys.executable
+        else:
+            pyw = Path(sys.executable).with_name("pythonw.exe")
+            target = str(pyw if pyw.exists() else sys.executable)
+            args = f'"{Path(__file__).resolve()}" --run {m["id"]}'
+            icon = icon_path if icon_path.lower().endswith(".ico") and os.path.exists(icon_path) else ""
+        self._write_lnk(lnk, target, args, os.path.dirname(m["path"]), icon, f"{m['name']} (AHK Launcher)")
+        m["shortcut"], m["shortcut_file"] = True, str(lnk)
+        save_data(self._data)
+
+    def set_shortcut(self, macro_id, on):
+        m = self._get(macro_id)
+        if not m:
+            return {"ok": False, "error": "マクロが見つかりません。"}
+        try:
+            if on:
+                self._apply_shortcut(m)
+            else:
+                self._remove_shortcut(m)
+                save_data(self._data)
+        except Exception as e:
+            m["shortcut"], m["shortcut_file"] = False, ""
+            save_data(self._data)
+            return {"ok": False, "error": f"ショートカットを作れませんでした:\n{e}"}
+        return {"ok": True}
+
+    def open_shortcut_dir(self):
+        d = self._shortcut_dir()
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                os.startfile(str(d))
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ---------- 「ぜんぶ止める」のキー
+    def start_hotkey(self):
+        spec = self._data["settings"].get("stop_hotkey", DEFAULT_STOP_KEY)
+        return self._hk.start(spec) if spec else (self._hk.stop() or False)
+
     def get_info(self):
         """「このアプリについて」に出す情報"""
         try:
@@ -658,6 +884,13 @@ class Api:
 
 
 # ---------------------------------------------------------------- 起動
+def _decode_out(raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp932", errors="replace")
+
+
 def _message_box(text):
     try:
         import ctypes
@@ -680,6 +913,12 @@ def _window_bg(theme):
 
 
 def main():
+    if "--run" in sys.argv:                       # ショートカットから:画面は出さずに、マクロだけ動かす
+        i = sys.argv.index("--run")
+        r = Api().run_headless(sys.argv[i + 1] if i + 1 < len(sys.argv) else "")
+        if not r["ok"]:
+            _message_box(r["error"])
+        return
     try:
         import webview
     except Exception as e:
@@ -692,6 +931,7 @@ def main():
         background_color=_window_bg(api._data["settings"].get("theme", "dark")))
     api._window = window
     window.events.closing += api._on_closing
+    api.start_hotkey()
     try:
         webview.start(gui="edgechromium" if os.name == "nt" else None, debug=bool(os.environ.get("AHK_LAUNCHER_DEBUG")))
     except Exception as e:

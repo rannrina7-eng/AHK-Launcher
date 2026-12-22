@@ -43,6 +43,10 @@ const PATHS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   download: '<path d="M12 4v11M6 10l6 6 6-6M5 20h14"/>',
+  star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2"/>',
+  pin: '<path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7"/>',
+  warn: '<path d="M12 4l9.5 16.5h-19zM12 10v4.5M12 17.5v.5"/>',
   gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
 };
 const ic = (name, size = 18) =>
@@ -206,9 +210,10 @@ function cardHtml(m, i) {
   const sub = [verLabel(m), m.group].filter(Boolean).join(' ・ ');
   const run = m.running;
   return `<div class="card${run ? ' running' : ''}" data-id="${m.id}" style="--i:${i}">
+    <button class="c-fav${m.fav ? ' on' : ''}" data-act="fav" data-tip="${m.fav ? 'お気に入りをやめる' : 'お気に入りにする'}" data-tip-pos="bottom">${ic('star', 16)}</button>
     ${tileHtml(m, run)}
     <div class="c-name">${esc(m.name)}</div>
-    <div class="c-sub">${esc(sub)}</div>
+    <div class="c-sub">${esc(sub)}${m.error ? '<span class="c-err">エラー</span>' : ''}</div>
     <div class="c-actions">
       <button class="btn play ${run ? 'red' : 'green'}" data-act="toggle">${ic(run ? 'stop' : 'play', 14)}${run ? 'ストップ' : 'プレイ'}</button>
       <button class="btn sq" data-act="code" data-tip="中身を見る・変える" data-tip-pos="top">${ic('code', 16)}</button>
@@ -230,6 +235,7 @@ function updateGroups() {
 }
 
 let enterTimer = null;
+let favOnly = false;
 function renderLibrary({ animate = false } = {}) {
   updateGroups();
   const dir = $('#dir-label');
@@ -237,9 +243,21 @@ function renderLibrary({ animate = false } = {}) {
 
   const q = $('#search').value.trim().toLowerCase();
   const g = $('#group').value || ALL;
+  const sortSel = $('#sort');
+  const sortKey = (S.settings && S.settings.sort) || 'name';
+  if (sortSel.value !== sortKey && document.activeElement !== sortSel) sortSel.value = sortKey;
+  $('#favonly').classList.toggle('on', favOnly);
+  const byName = (a, b) => a.name.localeCompare(b.name, 'ja');
+  const cmp = {
+    name: byName,
+    added: (a, b) => (b.added || 0) - (a.added || 0) || byName(a, b),
+    recent: (a, b) => (b.last_run || 0) - (a.last_run || 0) || byName(a, b),
+    fav: (a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || byName(a, b),
+  }[sortKey] || byName;
   const items = S.macros
-    .filter(m => (!q || m.name.toLowerCase().includes(q)) && (g === ALL || m.group === g))
-    .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    .filter(m => (!q || [m.name, m.group, m.filename].some(t => (t || '').toLowerCase().includes(q)))
+      && (g === ALL || m.group === g) && (!favOnly || m.fav))
+    .sort(cmp);
 
   const grid = $('#grid');
   $$('.empty', grid).forEach(n => n.remove());
@@ -252,7 +270,7 @@ function renderLibrary({ animate = false } = {}) {
   if (!items.length) {
     grid.innerHTML = '';
     const msg = S.macros.length
-      ? '見つかりませんでした。'
+      ? (favOnly && !q ? 'お気に入りは、まだありません。カードの☆を押すと入ります。' : '見つかりませんでした。')
       : 'マクロがまだありません。<br>「新しいマクロ」で作るか、「フォルダを開く」で開いたフォルダに .ahk を入れてね!';
     grid.insertAdjacentHTML('beforeend', `<div class="empty">${msg}</div>`);
     return;
@@ -262,7 +280,7 @@ function renderLibrary({ animate = false } = {}) {
   const existing = new Map($$('.card', grid).map(n => [n.dataset.id, n]));
   let prev = null;
   items.forEach((m, i) => {
-    const sig = JSON.stringify([m.name, m.version, m.resolved, m.group, m.icon, iconCache.get(m.icon) ? 1 : 0, m.running]);
+    const sig = JSON.stringify([m.name, m.version, m.resolved, m.group, m.icon, iconCache.get(m.icon) ? 1 : 0, m.running, m.fav, m.error ? 1 : 0]);
     let node = existing.get(m.id);
     existing.delete(m.id);
     if (!node || node.dataset.sig !== sig) {
@@ -309,6 +327,46 @@ function updateDetailHead() {
   if (!m || !head) return;
   const html = detailHeadHtml(m);
   if (head.dataset.sig !== html) { head.innerHTML = html; head.dataset.sig = html; }
+  renderDetailExtras(m);
+}
+
+function renderDetailExtras(m) {
+  const sc = $('#d-sc');
+  if (sc && document.activeElement !== sc && sc.checked !== !!m.shortcut) sc.checked = !!m.shortcut;
+  const box = $('#d-err');
+  if (!box) return;
+  const sig = m.error || '';
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.hidden = !sig;
+  box.innerHTML = sig ? `<h4>${ic('warn', 18)}エラーで止まりました</h4><pre>${esc(sig)}</pre>
+    <div class="acts"><button class="btn green" data-act="d-aifix">${ic('sparkle', 16)}AIに直してもらう</button>
+    <button class="btn" data-act="d-errclose">とじる</button></div>` : '';
+}
+
+async function toggleShortcut(on) {
+  const r = await api().set_shortcut(detail.id, on);
+  if (!r.ok) { toast(r.error || 'できませんでした。', { err: true }); }
+  else toast(on ? 'スタートメニューに、ショートカットを作りました' : 'ショートカットを消しました');
+  await refreshState(true);
+}
+
+async function historyDialog() {
+  const r = await api().list_backups(detail.id);
+  const items = (r && r.items) || [];
+  const body = items.length
+    ? `<p class="lead">保存するたびに、保存するまえの内容を残しています(新しい順)。えらぶと、エディタに入ります。</p>
+       <div class="hist-list">${items.map(it => `<button class="hist-item" data-name="${esc(it.name)}"><b>${esc(it.time)}</b><span>${it.lines}行 ・ ${it.size}バイト</span></button>`).join('')}</div>`
+    : '<p class="lead">まだ履歴がありません。<br>保存すると、そのまえの内容が自動で残ります。</p>';
+  const name = await openDialog({
+    title: '履歴(自動バックアップ)', width: 520, bodyHtml: body,
+    buttons: [{ label: 'とじる', value: null }],
+    onMount: ctx => { ctx.el.addEventListener('click', e => { const b = e.target.closest('.hist-item'); if (b) ctx.close(b.dataset.name); }); },
+  });
+  if (!name) return;
+  const b = await api().read_backup(detail.id, name);
+  if (!b || !b.ok) { await alertBox((b && b.error) || '読めませんでした。'); return; }
+  await putIntoEditor(b.text, '昔の内容をエディタに入れました。まだ保存はされていません');
 }
 
 const soonPane = (name, icon, title, msg) => `
@@ -321,6 +379,7 @@ async function renderDetail(id) {
   el.innerHTML = `
     <button class="btn ghost back-link" data-act="d-back">${ic('arrowL', 16)}ライブラリにもどる</button>
     <div class="d-head" id="d-head"></div>
+    <div class="d-err" id="d-err" hidden></div>
     <div class="hr"></div>
     <div class="tabs" id="tabs"><span class="tab-pill"></span>
       <button class="tab active" data-tab="code">${ic('code', 16)}コード</button>
@@ -331,6 +390,10 @@ async function renderDetail(id) {
       <div class="pane active" data-pane="code">
         <div class="code-bar">
           <div class="state" id="d-state"></div>
+          <label class="sc" data-tip="スタートメニューに、このマクロのショートカットを作ります" data-tip-pos="bottom">${ic('pin', 15)}ショートカット
+            <label class="switch"><input type="checkbox" id="d-sc"><i></i></label></label>
+          <button class="btn" data-act="d-sclock" data-tip="ショートカットの場所を開く" data-tip-pos="bottom">${ic('folder', 16)}</button>
+          <button class="btn" data-act="d-hist">${ic('history', 16)}履歴</button>
           <button class="btn" data-act="d-loc">${ic('folder', 16)}ファイルの場所</button>
           <button class="btn" data-act="d-revert">${ic('undo', 16)}もとにもどす</button>
           <button class="btn green" data-act="d-save">${ic('save', 16)}保存</button>
@@ -418,18 +481,34 @@ async function aiMake() {
   renderAiPane();
 }
 
-async function aiApply() {
-  const a = detail.ai;
+async function aiApply() { await putIntoEditor(detail.ai.code, 'エディタに入れました。保存ボタンで保存してね'); }
+
+async function putIntoEditor(text, msg) {
   if (!detail.loaded) { toast('ファイルを読めていないので、入れられません。', { err: true }); return; }
   if (detail.dirty) {
-    const c = await confirmBox('いまのコードには、保存していない変更があります。\nAIのコードで、おきかえますか?', { ok: 'おきかえる' });
+    const c = await confirmBox('いまのコードには、保存していない変更があります。\nおきかえますか?', { ok: 'おきかえる' });
     if (c !== 'ok') return;
   }
   const ta = $('#code');
-  ta.value = a.code;
+  ta.value = text;
   onCodeInput();
   showTab('code');
-  toast('エディタに入れました。保存ボタンで保存してね');
+  toast(msg);
+}
+
+async function aiFix() {
+  const a = detail.ai;
+  if (a.busy) return;
+  showTab('ai');
+  a.busy = true; a.error = ''; a.noKey = false; a.code = '';
+  const id = detail.id;
+  renderAiPane();
+  let r;
+  try { r = await api().ai_fix(id); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!detail || detail.id !== id) return;
+  a.busy = false;
+  if (r && r.ok) a.code = r.code; else { a.error = (r && r.error) || 'うまくいきませんでした。'; a.noKey = !!(r && r.no_key); }
+  renderAiPane();
 }
 
 function positionPill(animate = true) {
@@ -631,6 +710,14 @@ function renderPill() {
   pill.classList.toggle('on', n > 0);
   const t = n ? `実行中 ${n}件` : '実行中のマクロはありません';
   if ($('#pill-text').textContent !== t) $('#pill-text').textContent = t;
+  const sa = $('#stopall');
+  sa.hidden = n === 0;
+  const key = (S.settings && S.settings.stop_hotkey) || '';
+  const lbl = `${ic('stop', 14)}ぜんぶ止める`;
+  if (sa.dataset.sig !== lbl + key) {
+    sa.innerHTML = lbl; sa.dataset.sig = lbl + key;
+    sa.dataset.tip = key ? `キーでも止められます: ${key}` : ''; sa.dataset.tipPos = 'bottom';
+  }
 }
 
 // ------------------------------------------------------------ アップデート(右上)
@@ -707,6 +794,7 @@ async function newMacroDialog() {
       <div class="row"><label>名前</label><input id="nm-name" type="text" placeholder="例: 連打" autocomplete="off"></div>
       <div class="row"><label>AHKのバージョン</label><select id="nm-ver"><option value="v2"${v === 'v2' ? ' selected' : ''}>v2</option><option value="v1"${v === 'v1' ? ' selected' : ''}>v1</option></select></div>
       <div class="row"><label>グループ(任意)</label><input id="nm-group" type="text" placeholder="例: Roblox" autocomplete="off"></div>
+      <div class="row"><label>ショートカット</label><label class="chk"><input type="checkbox" id="nm-sc"> スタートメニューにも作る(右クリックで、タスクバーにピン留めできます)</label></div>
       <p class="hint">ファイル(.ahk)は、マクロの置き場所のフォルダに自動でつくります。<br>つくったら、そのままコードの画面が開きます。</p>`,
     buttons: [
       { html: `${ic('file', 16)}いまあるファイルを使う`, cls: 'ghost', left: true, value: 'existing' },
@@ -714,8 +802,9 @@ async function newMacroDialog() {
       {
         label: 'つくる', cls: 'green', primary: true,
         onClick: async ctx => {
-          const res = await api().create_macro(ctx.$('#nm-name').value, ctx.$('#nm-ver').value, ctx.$('#nm-group').value);
+          const res = await api().create_macro(ctx.$('#nm-name').value, ctx.$('#nm-ver').value, ctx.$('#nm-group').value, ctx.$('#nm-sc').checked);
           if (!res.ok) { await alertBox(res.error || 'つくれませんでした。'); return false; }
+          if (res.shortcut_error) toast(res.shortcut_error, { err: true });
           await refreshState(true);
           return { created: res.id };
         },
@@ -845,6 +934,12 @@ function paneHtml(k, env) {
       <p class="st-p">アニメーション(画面がスッと動く動き)についての設定です。</p>
       <div class="srow"><div><h4>パフォーマンスモード</h4><p>アニメーションを全部止めて、パソコンへの負担を軽くします。<br>スイッチを切りかえた瞬間に反映されます。</p></div>
         <label class="switch"><input type="checkbox" id="st-perf"${st.performance ? ' checked' : ''}><i></i></label></div>
+      <div class="st-hr"></div>
+      <h3 class="st-h">ぜんぶ止めるキー</h3>
+      <p class="st-p">マクロが暴走したときに、どの画面にいても、このキーを押すと、動いているマクロを<b>ぜんぶ止めます</b>。<br>
+        書き方の例: <b>Ctrl+Alt+F12</b>(Ctrl / Alt / Shift / Win を1つ以上 + キー)。空っぽにすると、キーでは止められません(ボタンはつかえます)。</p>
+      <div class="frow"><input id="st-hotkey" type="text" value="${esc(st.stop_hotkey || '')}" placeholder="Ctrl+Alt+F12" autocomplete="off"></div>
+      ${st.stop_hotkey && S.hotkey_ok === false ? '<p class="st-p" style="color:var(--red)">このキーは、いま使えません。ほかのアプリが使っているかもしれません。ちがうキーにしてみてね。</p>' : ''}
     </div>`;
   }
   if (k === 'folder') {
@@ -965,6 +1060,10 @@ async function settingsDialog() {
         const t = e.target;
         if (t.id === 'st-font') commitFont(t);
         else if (t.id === 'st-perf') setSetting({ performance: t.checked });
+        else if (t.id === 'st-hotkey') {
+          const r = await setSetting({ stop_hotkey: t.value.trim() });
+          if (r && r.ok) { t.value = S.settings.stop_hotkey || ''; showSettingsPane(ctx, 'motion'); } else t.value = S.settings.stop_hotkey || '';
+        }
         else if (t.id === 'st-dir') {
           const r = await setSetting({ macro_dir: t.value.trim() });
           if (r && r.ok) toast('置き場所を変えました'); else t.value = S.macro_dir;
@@ -997,6 +1096,13 @@ function bind() {
   $('#dir-label').onclick = e => { e.preventDefault(); $('#btn-open-dir').click(); };
   $('#search').oninput = () => renderLibrary();
   $('#group').onchange = () => renderLibrary();
+  $('#sort').onchange = e => setSetting({ sort: e.target.value });
+  $('#favonly').onclick = () => { favOnly = !favOnly; renderLibrary(); };
+  $('#stopall').onclick = async () => {
+    const r = await api().stop_all();
+    await refreshState(true);
+    toast(r && r.count ? `${r.count}件を、ぜんぶ止めました` : '動いているマクロはありません');
+  };
   $('#crumb').onclick = e => { const a = e.target.closest('[data-go]'); if (a) { e.preventDefault(); navigate(a.dataset.go); } };
 
   $('#grid').addEventListener('click', e => {
@@ -1004,11 +1110,13 @@ function bind() {
     if (!card) return;
     const id = card.dataset.id;
     const act = (e.target.closest('[data-act]') || {}).dataset?.act;
-    if (act === 'toggle') toggleMacro(id);
+    if (act === 'fav') { const m = macroById(id); api().set_favorite(id, !(m && m.fav)).then(() => refreshState(true)); }
+    else if (act === 'toggle') toggleMacro(id);
     else if (act === 'more') macroDialog(macroById(id));
     else navigate('detail', id);       // 「</>」ボタン・カードそのもの → 詳細画面
   });
 
+  $('#page-detail').addEventListener('change', e => { if (e.target.id === 'd-sc' && detail) toggleShortcut(e.target.checked); });
   $('#page-detail').addEventListener('click', e => {
     const tab = e.target.closest('.tab');
     if (tab) return showTab(tab.dataset.tab);
@@ -1019,6 +1127,10 @@ function bind() {
     else if (act === 'd-edit') macroDialog(macroById(detail.id));
     else if (act === 'd-save') saveCode();
     else if (act === 'd-revert') revertCode();
+    else if (act === 'd-hist') historyDialog();
+    else if (act === 'd-aifix') aiFix();
+    else if (act === 'd-errclose') api().clear_error(detail.id).then(() => refreshState(true));
+    else if (act === 'd-sclock') api().open_shortcut_dir().then(r => { if (r && !r.ok) alertBox(r.error); });
     else if (act === 'd-loc') api().open_location(detail.id).then(r => { if (r && !r.ok) alertBox(r.error); });
   });
 
