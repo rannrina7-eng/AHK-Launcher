@@ -341,6 +341,7 @@ function renderDetailExtras(m) {
   box.hidden = !sig;
   box.innerHTML = sig ? `<h4>${ic('warn', 18)}エラーで止まりました</h4><pre>${esc(sig)}</pre>
     <div class="acts"><button class="btn green" data-act="d-aifix">${ic('sparkle', 16)}AIに直してもらう</button>
+    <button class="btn" data-act="d-trerr">${ic('globe', 16)}日本語で説明</button>
     <button class="btn" data-act="d-errclose">とじる</button></div>` : '';
 }
 
@@ -401,11 +402,11 @@ async function renderDetail(id) {
         <div class="editor"><div class="gutter" id="gutter">1</div><textarea class="code" id="code" spellcheck="false" wrap="off"></textarea></div>
       </div>
       <div class="pane" data-pane="ai" id="ai-pane"></div>
-      ${soonPane('translate', 'globe', '日本語に翻訳 は、いまは準備中です',
-        'ここでは、英語のエラーメッセージや .ahk のコードを、<br>日本語でやさしく説明してくれるようになります。<br>英語がわからなくても、なにがおきたのか、どう直せばいいのかがわかります。<br>おたのしみに!')}
+      <div class="pane" data-pane="translate" id="tr-pane"></div>
     </div>`;
   updateDetailHead();
   initAiPane();
+  initTrPane();
   const ta = $('#code');
   ta.addEventListener('input', onCodeInput);
   ta.addEventListener('scroll', () => { $('#gutter').scrollTop = ta.scrollTop; });
@@ -511,6 +512,69 @@ async function aiFix() {
   renderAiPane();
 }
 
+// ------------------------------------------------------------ 日本語に翻訳(説明)
+function initTrPane() {
+  if (!detail) return;
+  detail.tr = { busy: false, text: '', error: '', noKey: false, draft: '' };
+  const pane = $('#tr-pane');
+  pane.onclick = async e => {
+    const b = e.target.closest('[data-tr]');
+    if (!b || !detail) return;
+    const t = detail.tr;
+    if (b.dataset.tr === 'go') return trExplain(t.draft);
+    if (b.dataset.tr === 'code') { t.draft = $('#code').value; t.text = ''; t.error = ''; return renderTrPane(); }
+    if (b.dataset.tr === 'clear') { t.draft = ''; t.text = ''; t.error = ''; return renderTrPane(); }
+    if (b.dataset.tr === 'settings') { stTab = 'ai'; return settingsDialog(); }
+  };
+  pane.oninput = e => { if (e.target.id === 'tr-in') detail.tr.draft = e.target.value; };
+  renderTrPane();
+}
+
+async function renderTrPane() {
+  const pane = $('#tr-pane');
+  if (!pane || !detail || !detail.tr) return;
+  try { aiInfo = await api().get_ai_info(); } catch (e) { /* ignore */ }
+  const t = detail.tr;
+  const keyWarn = aiInfo.has_key ? '' : `<div class="warn">まだ「APIキー」(AIをつかうためのあいことば)が入っていません。<br>
+      <button class="btn green" data-tr="settings" style="margin-top:8px">${ic('gear', 16)}設定で、キーを入れる</button></div>`;
+  pane.innerHTML = `<div class="ai">
+      <h3>${ic('globe', 20)}日本語に翻訳</h3>
+      <p class="note">英語のエラーや、わからない .ahk のコードを、下にはりつけてね。やさしい日本語で説明します。(つかうAI: ${esc((aiInfo.providers || []).find(p => p.id === aiInfo.provider)?.label || '')} / つかった分だけお金がかかります)</p>
+      ${keyWarn}
+      <textarea class="ask" id="tr-in" placeholder="ここに、エラーやコードをはりつけてね" ${t.busy ? 'disabled' : ''}>${esc(t.draft)}</textarea>
+      <div class="ask-bar">
+        <button class="btn green ${t.busy ? 'spin' : ''}" data-tr="go" ${t.busy ? 'disabled' : ''}>${ic('globe', 16)}${t.busy ? 'AIが考えています…' : '日本語で説明する'}</button>
+        <button class="btn" data-tr="code" ${t.busy ? 'disabled' : ''}>${ic('code', 16)}いまのコードを入れる</button>
+        <button class="btn ghost" data-tr="clear" ${t.busy ? 'disabled' : ''}>からにする</button>
+      </div>
+      ${t.error ? `<div class="warn bad" id="tr-err">${esc(t.error).replace(/\n/g, '<br>')}${t.noKey ? `<br><button class="btn" data-tr="settings" style="margin-top:8px">設定をひらく</button>` : ''}</div>` : ''}
+      ${t.text ? `<h3>説明</h3><div class="expl" id="tr-out">${esc(t.text)}</div>` : ''}
+    </div>`;
+}
+
+async function trExplain(text) {
+  const t = detail.tr;
+  if (t.busy) return;
+  if (!String(text || '').trim()) { t.error = '説明してほしい文章を、はりつけてね。'; t.noKey = false; return renderTrPane(); }
+  const id = detail.id;
+  t.busy = true; t.error = ''; t.noKey = false; t.text = '';
+  renderTrPane();
+  let r;
+  try { r = await api().ai_explain(text); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!detail || detail.id !== id) return;
+  t.busy = false;
+  if (r && r.ok) t.text = r.text; else { t.error = (r && r.error) || 'うまくいきませんでした。'; t.noKey = !!(r && r.no_key); }
+  renderTrPane();
+}
+
+async function trExplainError() {
+  const m = macroById(detail.id);
+  if (!m || !m.error) return;
+  showTab('translate');
+  detail.tr.draft = m.error;
+  return trExplain(m.error);
+}
+
 function positionPill(animate = true) {
   const tabs = $('#tabs');
   if (!tabs) return;
@@ -529,6 +593,7 @@ function showTab(name) {
   $$('.pane', $('#page-detail')).forEach(p => p.classList.toggle('active', p.dataset.pane === name));
   positionPill(true);
   if (name === 'ai') renderAiPane();
+  if (name === 'translate') renderTrPane();
 }
 
 function updateGutter() {
@@ -993,18 +1058,22 @@ function paneHtml(k, env) {
   }
   if (k === 'ai') {
     const ai = env.ai || {};
+    const provs = ai.providers || [];
+    const cur = provs.find(p => p.id === ai.provider) || provs[0] || { label: 'Claude', key_hint: 'sk-ant-…', site: '' };
     return `<div class="st-pane">
       <h2>AI・翻訳</h2>
       <div class="warn" style="padding:12px 14px;border-radius:12px;background:rgba(var(--accent-rgb),.12);line-height:1.8;font-size:13px">
-        「AIで作る」は、AIのサービス(Claude)につなぎます。<br>
-        ・つかった分だけ、<b>お金がかかります</b>。お家の人に、かならず相談してね。<br>
+        「AIで作る」と「日本語に翻訳」は、AIのサービスにつなぎます。<br>
+        ・つかった分だけ、<b>お金がかかります</b>(サービスごとにちがいます)。お家の人に、かならず相談してね。<br>
         ・APIキー(あいことば)は、<b>だれにも見せないでね</b>。このパソコンの中にだけ、かくして保存します。</div>
-      <div class="flabel">APIキー ${ai.has_key ? `<span class="tag" style="margin-left:8px">設定ずみ ${esc(ai.hint)}</span>` : ''}</div>
-      <div class="frow"><input id="st-aikey" class="secret" type="password" autocomplete="off" placeholder="${ai.has_key ? '新しいキーを入れると、おきかわります' : 'sk-ant-… をはりつけて、Enter'}">
+      <div class="flabel">つかうAIサービス</div>
+      <div class="frow"><select id="st-aiprov">${provs.map(p => `<option value="${p.id}"${p.id === ai.provider ? ' selected' : ''}>${esc(p.label)}${p.has_key ? ' ・キーあり' : ''}</option>`).join('')}</select></div>
+      <div class="flabel">${esc(cur.label)} のAPIキー ${ai.has_key ? `<span class="tag" style="margin-left:8px">設定ずみ ${esc(ai.hint)}</span>` : ''}</div>
+      <div class="frow"><input id="st-aikey" class="secret" type="password" autocomplete="off" placeholder="${ai.has_key ? '新しいキーを入れると、おきかわります' : esc(cur.key_hint) + ' をはりつけて、Enter'}">
         ${ai.has_key ? '<button class="btn red" id="st-aikey-clear">けす</button>' : ''}</div>
       <div class="flabel">つかうモデル</div>
       <div class="frow"><input id="st-aimodel" type="text" value="${esc(ai.model || '')}" autocomplete="off"></div>
-      <p class="hint" style="color:var(--sub);font-size:12px;line-height:1.8">キーは、Anthropic のサイト(console.anthropic.com)で作れます。<br>「日本語に翻訳」は、まだ準備中です。</p>
+      <p class="hint" style="color:var(--sub);font-size:12px;line-height:1.8">キーは、${esc(cur.site)} のサイトで作れます。<br>モデルの名前は古くなることがあります。「モデルの名前がちがう」と出たら、そのサイトで新しい名前を調べて、ここに入れてね。<br>キーはサービスごとに、べつべつに保存されます。</p>
     </div>`;
   }
   const i = env.info || {};
@@ -1098,6 +1167,7 @@ async function settingsDialog() {
         else if (t.id === 'st-aikey') {
           if (t.value.trim()) { await api().save_ai_settings({ api_key: t.value.trim() }); t.value = ''; ctx.env.ai = await api().get_ai_info(); showSettingsPane(ctx, 'ai'); toast('キーを保存しました'); }
         }
+        else if (t.id === 'st-aiprov') { await api().save_ai_settings({ provider: t.value }); ctx.env.ai = await api().get_ai_info(); showSettingsPane(ctx, 'ai'); }
         else if (t.id === 'st-aimodel') { await api().save_ai_settings({ model: t.value.trim() }); ctx.env.ai = await api().get_ai_info(); t.value = ctx.env.ai.model; }
         else if (t.id === 'st-repo') {
           const r = await setSetting({ update_repo: t.value.trim() });
@@ -1156,6 +1226,7 @@ function bind() {
     else if (act === 'd-revert') revertCode();
     else if (act === 'd-hist') historyDialog();
     else if (act === 'd-aifix') aiFix();
+    else if (act === 'd-trerr') trExplainError();
     else if (act === 'd-errclose') api().clear_error(detail.id).then(() => refreshState(true));
     else if (act === 'd-sclock') api().open_shortcut_dir().then(r => { if (r && !r.ok) alertBox(r.error); });
     else if (act === 'd-loc') api().open_location(detail.id).then(r => { if (r && !r.ok) alertBox(r.error); });

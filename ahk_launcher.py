@@ -85,7 +85,7 @@ def load_data():
         "settings": {"v1": "", "v2": "", "default_version": "v1", "macro_dir": "",
                      "font": "", "performance": False, "new_version": "v2",
                      "theme": "dark", "accent": "green",
-                     "update_repo": DEFAULT_UPDATE_REPO, "stop_hotkey": DEFAULT_STOP_KEY, "sort": "name", "ai_model": ai_client.DEFAULT_MODEL, "ai_key": ""},
+                     "update_repo": DEFAULT_UPDATE_REPO, "stop_hotkey": DEFAULT_STOP_KEY, "sort": "name", "ai_model": "", "ai_key": "", "ai_provider": "claude", "ai_keys": {}, "ai_models": {}},
         "macros": [],
     }
     try:
@@ -652,30 +652,67 @@ class Api:
         save_data(self._data)
         return {"ok": True}
 
-    # ---------- AIで作る
-    def get_ai_info(self):
+    # ---------- AIで作る / 日本語にする(Claude・ChatGPT・Gemini)
+    def _ai_provider(self):
+        p = self._data["settings"].get("ai_provider")
+        return p if p in ai_client.PROVIDERS else ai_client.DEFAULT_PROVIDER
+
+    def _ai_conf(self, provider=None):
+        """(サービス, キー, モデル)。むかしの形(ai_key / ai_model)は Claude のものとして読む"""
         st = self._data["settings"]
-        key = ai_client.unprotect(st.get("ai_key", ""))
-        return {"has_key": bool(key), "hint": ("…" + key[-4:]) if len(key) >= 8 else ("設定ずみ" if key else ""),
-                "model": st.get("ai_model") or ai_client.DEFAULT_MODEL}
+        p = provider or self._ai_provider()
+        blob = (st.get("ai_keys") or {}).get(p, "")
+        model = (st.get("ai_models") or {}).get(p, "")
+        if p == "claude":
+            blob = blob or st.get("ai_key", "")
+            model = model or st.get("ai_model", "")
+        return p, ai_client.unprotect(blob), model or ai_client.PROVIDERS[p]["model"]
+
+    def get_ai_info(self):
+        p, key, model = self._ai_conf()
+        provs = []
+        for pid, cfg in ai_client.PROVIDERS.items():
+            _, k, m = self._ai_conf(pid)
+            provs.append({"id": pid, "label": cfg["label"], "has_key": bool(k), "model": m,
+                          "key_hint": cfg["key_hint"], "site": cfg["site"], "default_model": cfg["model"]})
+        return {"provider": p, "has_key": bool(key), "hint": ("…" + key[-4:]) if len(key) >= 8 else ("設定ずみ" if key else ""),
+                "model": model, "providers": provs}
 
     def save_ai_settings(self, patch):
         st = self._data["settings"]
+        if patch.get("provider") in ai_client.PROVIDERS:
+            st["ai_provider"] = patch["provider"]
+        p = self._ai_provider()
+        keys = st.setdefault("ai_keys", {})
+        models = st.setdefault("ai_models", {})
         if patch.get("clear_key"):
-            st["ai_key"] = ""
+            keys.pop(p, None)
+            if p == "claude":
+                st["ai_key"] = ""
         elif str(patch.get("api_key", "")).strip():
-            st["ai_key"] = ai_client.protect(str(patch["api_key"]).strip())
+            keys[p] = ai_client.protect(str(patch["api_key"]).strip())
+            if p == "claude":
+                st["ai_key"] = ""
         if "model" in patch:
-            st["ai_model"] = str(patch.get("model", "")).strip() or ai_client.DEFAULT_MODEL
+            m = str(patch.get("model", "")).strip()
+            if m:
+                models[p] = m
+            else:
+                models.pop(p, None)
+            if p == "claude":
+                st["ai_model"] = ""
         save_data(self._data)
         return {"ok": True}
 
+    def _ai_no_key(self):
+        label = ai_client.PROVIDERS[self._ai_provider()]["label"]
+        return f"まだ {label} のAPIキーが入っていません。設定の「AI・翻訳」で、キーを入れてね。"
+
     def ai_generate(self, macro_id, prompt, use_current=False):
         st = self._data["settings"]
-        key = ai_client.unprotect(st.get("ai_key", ""))
+        prov, key, model = self._ai_conf()
         if not key:
-            return {"ok": False, "code": "", "no_key": True,
-                    "error": "まだAPIキーが入っていません。設定の「AI・翻訳」で、キーを入れてね。"}
+            return {"ok": False, "code": "", "no_key": True, "error": self._ai_no_key()}
         if not str(prompt or "").strip():
             return {"ok": False, "code": "", "error": "作りたいものを、文章で書いてね。"}
         m = self._get(macro_id)
@@ -686,7 +723,20 @@ class Api:
                 cur = Path(m["path"]).read_text(encoding=self._guess_enc(m["path"]), errors="replace")
             except Exception:
                 cur = ""
-        return ai_client.generate(key, st.get("ai_model") or ai_client.DEFAULT_MODEL, str(prompt), ver, cur)
+        return ai_client.generate(key, model, str(prompt), ver, cur, provider=prov)
+
+    def ai_explain(self, text):
+        """コードやエラーの文章を、やさしい日本語で説明してもらう"""
+        prov, key, model = self._ai_conf()
+        if not key:
+            return {"ok": False, "text": "", "no_key": True, "error": self._ai_no_key()}
+        return ai_client.explain(key, model, str(text or ""), provider=prov)
+
+    def ai_explain_error(self, macro_id):
+        err = self._errors.get(macro_id, "")
+        if not err:
+            return {"ok": False, "text": "", "error": "説明するエラーがありません。"}
+        return self.ai_explain("【エラー】\n" + err)
 
     @staticmethod
     def _guess_enc(path):

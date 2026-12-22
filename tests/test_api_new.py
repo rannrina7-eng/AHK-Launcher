@@ -93,3 +93,40 @@ def test_whats_new_flow(monkeypatch):
     assert api.get_state()["whats_new"] is None and "pending_notes" in api._data["settings"]
     api._data["settings"]["pending_notes"] = {"version": "0.0.1", "notes": "x"}       # もっと新しい版になった
     assert api.get_state()["whats_new"] is None and "pending_notes" not in api._data["settings"]
+
+def test_ai_providers_keep_separate_keys(monkeypatch):
+    api = A.Api()
+    api.save_ai_settings({"provider": "claude", "clear_key": True})
+    api.save_ai_settings({"api_key": "sk-ant-CLAUDEKEY1"})
+    api.save_ai_settings({"provider": "openai", "api_key": "sk-OPENAIKEY99", "model": "gpt-m"})
+    api.save_ai_settings({"provider": "gemini"})
+    info = api.get_ai_info()
+    assert info["provider"] == "gemini" and not info["has_key"]
+    by = {p["id"]: p for p in info["providers"]}
+    assert by["claude"]["has_key"] and by["openai"]["has_key"] and not by["gemini"]["has_key"]
+    assert by["openai"]["model"] == "gpt-m" and by["gemini"]["model"] == A.ai_client.PROVIDERS["gemini"]["model"]
+    r = api.ai_explain("Error")
+    assert not r["ok"] and r.get("no_key") and "Gemini" in r["error"]
+    dump = A.DATA_FILE.read_text(encoding="utf-8") + json.dumps(api.get_state()) + json.dumps(info)
+    assert "CLAUDEKEY" not in dump and "OPENAIKEY" not in dump
+    seen = {}
+    def fake(key, model, text, url=None, timeout=60, provider="claude"):
+        seen.update(key=key, model=model, provider=provider, text=text); return {"ok": True, "text": "ok", "error": ""}
+    monkeypatch.setattr(A.ai_client, "explain", fake)
+    api.save_ai_settings({"provider": "openai"})
+    assert api.ai_explain("Boom")["ok"]
+    assert seen["provider"] == "openai" and seen["key"] == "sk-OPENAIKEY99" and seen["model"] == "gpt-m"
+    api._errors["m1"] = "Line 3: Missing )"
+    assert api.ai_explain_error("m1")["ok"] and "Missing )" in seen["text"]
+    assert not api.ai_explain_error("none")["ok"]
+    api.save_ai_settings({"provider": "claude", "clear_key": True})
+    api.save_ai_settings({"provider": "openai", "clear_key": True})
+
+def test_legacy_ai_key_counts_as_claude():
+    api = A.Api()
+    api._data["settings"]["ai_provider"] = "claude"
+    api._data["settings"]["ai_keys"] = {}
+    api._data["settings"]["ai_key"] = A.ai_client.protect("sk-ant-OLDSTYLE12")
+    assert api.get_ai_info()["has_key"]
+    api.save_ai_settings({"clear_key": True})
+    assert not api.get_ai_info()["has_key"]
