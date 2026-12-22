@@ -35,6 +35,11 @@ OutputBaseFilename=AHK-Launcher_Setup
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
+; 右下にかくれて動いていることがあるので、終わらせ方も書く
+[Messages]
+ja.SetupAppRunningError=%1 が動いています。%n%n画面右下のアイコンを右クリックして「終了」をえらんでから、「OK」を押してください。
+ja.UninstallAppRunningError=%1 が動いています。%n%n画面右下のアイコンを右クリックして「終了」をえらんでから、「OK」を押してください。
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
@@ -47,6 +52,10 @@ Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppName}.exe"; Tasks: deskt
 
 [Run]
 Filename: "{app}\{#AppName}.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+; 「パソコンをつけたら開く」を消す(入れるときは、何も書かない)
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "AHKLauncher"; Flags: uninsdeletevalue
 
 ; マクロと設定(%APPDATA%\AHKLauncher)は、消さずに残す
 [UninstallDelete]

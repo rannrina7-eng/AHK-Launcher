@@ -1,4 +1,4 @@
-"""「ぜんぶ止める」のキー(どの画面にいても効く)。Windows の RegisterHotKey をつかう。"""
+"""「ぜんぶ止める」のキーと、マクロごとの起動キー(どの画面にいても効く)。Windows の RegisterHotKey をつかう。"""
 import os
 import threading
 
@@ -42,53 +42,81 @@ def normalize(spec):
     return "+".join(mods + [key])
 
 
-class Listener:
+class MultiListener:
+    """いくつかのキーを、まとめて見張る。押されたら callback(名前) を呼ぶ"""
+
     def __init__(self, callback):
         self._cb = callback
         self._thread = None
         self._tid = 0
-        self.ok = False
+        self.ok = {}                       # 名前 -> 登録できたか
 
-    def start(self, spec):
-        """登録する(前のは外す)。うまくいけば True。"""
+    def set(self, specs):
+        """{名前: 'Ctrl+Alt+F1'} を登録する(前のは、ぜんぶ外す)"""
         self.stop()
-        p = parse(spec)
-        if not p or os.name != "nt":
-            return False
+        keys = {n: parse(s) for n, s in specs.items()}
+        self.ok = {n: False for n in keys}
+        keys = {n: p for n, p in keys.items() if p}
+        if not keys or os.name != "nt":
+            return self.ok
         ready = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(p, ready), daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(keys, ready), daemon=True)
         self._thread.start()
         ready.wait(2)
         return self.ok
 
     def stop(self):
         t, tid = self._thread, self._tid
-        self._thread, self._tid, self.ok = None, 0, False
+        self._thread, self._tid, self.ok = None, 0, {}
         if t and tid and os.name == "nt":
             try:
                 import ctypes
                 ctypes.windll.user32.PostThreadMessageW(tid, 0x0012, 0, 0)   # WM_QUIT
-                t.join(1)
+                if t is not threading.current_thread():
+                    t.join(1)
             except Exception:
                 pass
 
-    def _run(self, p, ready):
+    def _run(self, keys, ready):
         import ctypes
         from ctypes import wintypes
         u, k = ctypes.windll.user32, ctypes.windll.kernel32
         msg = wintypes.MSG()
         u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)        # この線のメッセージ置き場をつくる
         self._tid = k.GetCurrentThreadId()
-        self.ok = bool(u.RegisterHotKey(None, 1, p[0] | 0x4000, p[1]))   # 0x4000 = 押しっぱなしでくり返さない
+        ids, ok = {}, self.ok
+        for n, (name, p) in enumerate(keys.items(), 1):
+            if u.RegisterHotKey(None, n, p[0] | 0x4000, p[1]):   # 0x4000 = 押しっぱなしでくり返さない
+                ids[n], ok[name] = name, True
         ready.set()
-        if not self.ok:
+        if not ids:
             return
         try:
             while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == 0x0312:                          # WM_HOTKEY
+                if msg.message == 0x0312 and msg.wParam in ids:    # WM_HOTKEY
                     try:
-                        self._cb()
+                        self._cb(ids[msg.wParam])
                     except Exception:
                         pass
         finally:
-            u.UnregisterHotKey(None, 1)
+            for n in ids:
+                u.UnregisterHotKey(None, n)
+
+
+class Listener:
+    """キー1つだけの見張り(「ぜんぶ止める」用)"""
+
+    def __init__(self, callback):
+        self._multi = MultiListener(lambda _name: callback())
+
+    @property
+    def ok(self):
+        return self._multi.ok.get("key", False)
+
+    def start(self, spec):
+        """登録する(前のは外す)。うまくいけば True。"""
+        self._multi.set({"key": spec})
+        return self.ok
+
+    def stop(self):
+        self._multi.stop()

@@ -41,6 +41,9 @@ const PATHS = {
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
   moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  key: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14h8"/>',
+  share: '<path d="M7 4v14M3.5 14.5L7 18l3.5-3.5M17 20V6M13.5 9.5L17 6l3.5 3.5"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   download: '<path d="M12 4v11M6 10l6 6 6-6M5 20h14"/>',
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
@@ -206,6 +209,12 @@ async function loadIcon(path) {
   else if (current.page === 'detail') updateDetailHead();
 }
 
+const DAYS = ['月', '火', '水', '木', '金', '土', '日'];
+function schedText(s) {
+  const d = s.days.join('');
+  return `${d === '0123456' ? '毎日' : d === '01234' ? '平日' : d === '56' ? '土日' : s.days.map(x => DAYS[x]).join('')} ${s.time}`;
+}
+
 function cardHtml(m, i) {
   const sub = [verLabel(m), m.group].filter(Boolean).join(' ・ ');
   const run = m.running;
@@ -214,6 +223,7 @@ function cardHtml(m, i) {
     ${tileHtml(m, run)}
     <div class="c-name">${esc(m.name)}</div>
     <div class="c-sub">${esc(sub)}${m.error ? '<span class="c-err">エラー</span>' : ''}</div>
+    ${m.hotkey || (m.schedule && m.schedule.on) ? `<div class="c-auto">${m.hotkey ? `<span${m.hotkey_ok ? '' : ' class="bad"'}>${ic('key', 13)}${esc(m.hotkey)}</span>` : ''}${m.schedule && m.schedule.on ? `<span>${ic('clock', 13)}${esc(schedText(m.schedule))}</span>` : ''}</div>` : ''}
     <div class="c-actions">
       <button class="btn play ${run ? 'red' : 'green'}" data-act="toggle">${ic(run ? 'stop' : 'play', 14)}${run ? 'ストップ' : 'プレイ'}</button>
       <button class="btn sq" data-act="code" data-tip="中身を見る・変える" data-tip-pos="top">${ic('code', 16)}</button>
@@ -238,6 +248,7 @@ let enterTimer = null;
 let favOnly = false;
 function renderLibrary({ animate = false } = {}) {
   updateGroups();
+  renderAhkBanner();
   const dir = $('#dir-label');
   if (dir.textContent !== S.macro_dir) dir.textContent = S.macro_dir;
 
@@ -280,7 +291,7 @@ function renderLibrary({ animate = false } = {}) {
   const existing = new Map($$('.card', grid).map(n => [n.dataset.id, n]));
   let prev = null;
   items.forEach((m, i) => {
-    const sig = JSON.stringify([m.name, m.version, m.resolved, m.group, m.icon, iconCache.get(m.icon) ? 1 : 0, m.running, m.fav, m.error ? 1 : 0]);
+    const sig = JSON.stringify([m.name, m.version, m.resolved, m.group, m.icon, iconCache.get(m.icon) ? 1 : 0, m.running, m.fav, m.error ? 1 : 0, m.hotkey, m.hotkey_ok, m.schedule]);
     let node = existing.get(m.id);
     existing.delete(m.id);
     if (!node || node.dataset.sig !== sig) {
@@ -298,11 +309,168 @@ function renderLibrary({ animate = false } = {}) {
   existing.forEach(n => n.remove());
 }
 
+// ------------------------------------------------------------ AutoHotkey が入っていないときの案内
+function renderAhkBanner() {
+  const b = $('#ahk-banner');
+  const a = S.ahk || { v1: true, v2: true };
+  const show = !a.v1 && !a.v2;
+  if (b.hidden !== show) return;               // 変わっていない
+  b.hidden = !show;
+  b.innerHTML = show ? `<div><h4>${ic('info', 18)}はじめに、AutoHotkey を入れてね</h4>
+      <p>マクロを動かすには、無料のソフト「AutoHotkey」が必要です。公式ページの Download から入れてください。入れたら、この案内は自動で消えます。</p></div>
+    <div class="acts"><button class="btn green" data-ahk="site">${ic('download', 16)}公式ページを開く</button><button class="btn" data-ahk="pick">場所を自分で選ぶ</button></div>` : '';
+}
+
+async function openAhkSite() {
+  const r = await api().open_ahk_site();
+  if (r && !r.ok) alertBox(r.error);
+}
+
+async function ahkGuideDialog(ver) {
+  const num = ver === 'v1' ? 'v1.1' : 'v2.0';
+  const r = await openDialog({
+    title: `AutoHotkey ${ver} が必要です`, width: 540,
+    bodyHtml: `<p class="msg">このマクロを動かすには、無料のソフト「AutoHotkey ${ver}」が必要です。</p>
+      <ol class="steps"><li>公式ページ(autohotkey.com)を開く</li><li>「Download」から <b>${num}</b> をえらんで入れる</li><li>ここにもどって、もう一度プレイを押す</li></ol>
+      <p class="hint">もう入れてあるのに出るときは、「場所を自分で選ぶ」で exe をえらんでね。</p>`,
+    buttons: [{ label: '場所を自分で選ぶ', cls: 'ghost', left: true, value: 'pick' }, { label: 'とじる', value: null },
+      { label: '公式ページを開く', cls: 'green', primary: true, value: 'site' }],
+  });
+  if (r === 'site') await openAhkSite();
+  else if (r === 'pick') { stTab = 'ahk'; await settingsDialog(); }
+}
+
+// ------------------------------------------------------------ 書き出しと読みこみ
+async function packDialog() {
+  const r = await openDialog({
+    title: '書き出し・読みこみ', width: 520,
+    bodyHtml: `<p class="lead">マクロを1つのファイル(.zip)にまとめて、友だちに渡したり、ほかのパソコンに移したりできます。</p>
+      <div class="pack-pick"><button data-go="out">${ic('up', 26)}<b>書き出す</b><span>えらんだマクロを、ファイルにする</span></button>
+      <button data-go="in">${ic('download', 26)}<b>読みこむ</b><span>.zip や .ahk から、マクロを入れる</span></button></div>`,
+    buttons: [{ label: 'とじる', value: null }],
+    onMount: ctx => ctx.el.addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) ctx.close(b.dataset.go); }),
+  });
+  if (r === 'out') exportDialog();
+  else if (r === 'in') importDialog();
+}
+
+function checkList(rows) {
+  return `<label class="chk pack-all"><input type="checkbox" checked data-all> ぜんぶえらぶ</label><div class="pack-list">${rows}</div>`;
+}
+function wireCheckList(ctx) {
+  const boxes = () => $$('.pack-list input[type=checkbox]', ctx.el);
+  ctx.el.addEventListener('change', e => {
+    if (e.target.matches('[data-all]')) boxes().forEach(b => { b.checked = e.target.checked; });
+    else ctx.$('[data-all]').checked = boxes().every(b => b.checked);
+  });
+}
+const checkedOf = ctx => $$('.pack-list input[type=checkbox]', ctx.el).filter(b => b.checked).map(b => b.value);
+
+async function exportDialog() {
+  if (!S.macros.length) { alertBox('書き出すマクロが、まだありません。'); return; }
+  const list = [...S.macros].sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  await openDialog({
+    title: 'マクロを書き出す', width: 520,
+    bodyHtml: `${checkList(list.map(m => `<label class="chk"><input type="checkbox" checked value="${esc(m.id)}"><b>${esc(m.name)}</b><span>${esc([verLabel(m), m.group].filter(Boolean).join(' ・ '))}</span></label>`).join(''))}
+      <p class="hint">コード・名前・グループ・アイコンが入ります。起動キーと自動スタート、APIキーなどの設定は入りません。<br>人に渡すときは、コードの中にパスワードなどを書いていないか、確かめてね。</p>`,
+    buttons: [{ label: 'キャンセル', value: null }, {
+      label: '書き出す', cls: 'green', primary: true,
+      onClick: async ctx => {
+        const r = await api().export_macros(checkedOf(ctx));
+        if (!r.ok) { await alertBox(r.error); return false; }
+        if (r.canceled) return false;
+        toast(`${r.count}個を「${r.file}」に書き出しました`);
+        if (r.missing.length) await alertBox('ファイルが見つからなくて、書き出せなかったマクロ:\n' + r.missing.join('\n'));
+        return 'done';
+      },
+    }],
+    onMount: wireCheckList,
+  });
+}
+
+async function importDialog() {
+  const p = await api().import_pick();
+  if (!p.ok) { alertBox(p.error); return; }
+  if (p.canceled) return;
+  await openDialog({
+    title: `「${p.file}」から読みこむ`, width: 620,
+    bodyHtml: `<div class="pack-warn">${ic('warn', 18)}<span>マクロは、パソコンを自由に動かせるプログラムです。<b>知らない人のマクロは入れないでね。</b>「中身を見る」で確かめてから入れてください。</span></div>
+      ${checkList(p.items.map((m, i) => `<div class="pack-item"><label class="chk"><input type="checkbox" checked value="${i}"><b>${esc(m.name)}</b><span>${esc([m.version === 'auto' ? '自動' : m.version, m.group].filter(Boolean).join(' ・ '))}</span></label>
+        <details><summary>中身を見る</summary><pre>${esc(m.text)}${m.cut ? '\n…(長いので、ここまで)' : ''}</pre></details></div>`).join(''))}
+      <p class="hint">入れるだけで、勝手に動きだすことはありません。</p>`,
+    buttons: [{ label: 'キャンセル', value: null }, {
+      label: '入れる', cls: 'green', primary: true,
+      onClick: async ctx => {
+        const ids = checkedOf(ctx).map(Number);
+        if (!ids.length) { await alertBox('入れるマクロを、えらんでね。'); return false; }
+        const r = await api().import_apply(ids);
+        await refreshState(true);
+        if (!r.ok) { await alertBox(r.error); return 'error'; }
+        toast(`${r.count}個のマクロを入れました`);
+        return 'done';
+      },
+    }],
+    onMount: wireCheckList,
+  });
+}
+
+// ------------------------------------------------------------ 起動キーと、自動スタート
+const KEY_NAMES = { ' ': 'Space', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Escape: 'Esc' };
+function keySpec(e) {                               // 押したキー → 'Ctrl+Alt+F1'(まだ途中なら null)
+  const code = e.code || '';
+  let k = /^Key[A-Z]$/.test(code) ? code.slice(3) : /^Digit\d$/.test(code) ? code.slice(5) : (KEY_NAMES[e.key] || e.key);
+  if (['Control', 'Alt', 'Shift', 'Meta', 'Process', 'Dead', 'Unidentified'].includes(k)) return null;
+  return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win', k].filter(Boolean).join('+');
+}
+
+async function launchDialog(m) {
+  const s = m.schedule || { on: false, time: '09:00', days: [0, 1, 2, 3, 4, 5, 6] };
+  const stay = S.settings.tray && S.settings.autostart;
+  await openDialog({
+    title: `起動キー・自動スタート`, width: 540,
+    bodyHtml: `<p class="lead">「${esc(m.name)}」を、画面を開かずに動かす方法です。</p>
+      <h3 class="st-h">${ic('key', 17)}起動キー</h3>
+      <p class="hint">押すたびに、動く・止まるが切りかわります。Roblox などの画面からでも使えます。<br>下のわくを押してから、使いたいキーを押してね(Ctrl / Alt / Shift を1つ以上つける)。</p>
+      <div class="frow"><input id="la-key" type="text" value="${esc(m.hotkey)}" placeholder="例: Ctrl+Alt+F1" autocomplete="off" readonly><button class="btn" id="la-clear">なしにする</button></div>
+      <div class="st-hr"></div>
+      <div class="srow"><h3 class="st-h">${ic('clock', 17)}時間で自動スタート</h3><label class="switch"><input type="checkbox" id="la-on"${s.on ? ' checked' : ''}><i></i></label></div>
+      <div id="la-sched"><div class="frow"><input id="la-time" type="time" value="${esc(s.time)}"></div>
+        <div class="days">${DAYS.map((d, i) => `<button type="button" data-day="${i}" aria-pressed="${s.days.includes(i)}">${d}</button>`).join('')}</div>
+        <p class="hint">始めるだけで、自動では止まりません。</p></div>
+      <p class="hint">どちらも、アプリが開いているか、裏で動いているあいだだけ使えます。${stay ? '' : '<br>いつでも使いたいときは、設定の「動作」で「裏で動く」と「パソコンをつけたら開く」を入れてね。'}</p>`,
+    buttons: [{ label: 'キャンセル', value: null }, {
+      label: '保存', cls: 'green', primary: true,
+      onClick: async ctx => {
+        const r = await api().set_launch(m.id, { hotkey: ctx.$('#la-key').value,
+          schedule: { on: ctx.$('#la-on').checked, time: ctx.$('#la-time').value, days: $$('[data-day][aria-pressed=true]', ctx.el).map(b => +b.dataset.day) } });
+        if (!r.ok) { await alertBox(r.error); return false; }
+        await refreshState(true);
+        if (r.warn) await alertBox(r.warn); else toast('保存しました');
+        return 'saved';
+      },
+    }],
+    onMount: ctx => {
+      const key = ctx.$('#la-key'), on = ctx.$('#la-on');
+      const dim = () => ctx.$('#la-sched').classList.toggle('off', !on.checked);
+      on.onchange = dim; dim();
+      ctx.$('#la-clear').onclick = () => { key.value = ''; };
+      key.addEventListener('keydown', e => {
+        if (e.key === 'Tab' || e.key === 'Escape' || (e.key === 'Enter' && !e.ctrlKey && !e.altKey)) return;
+        e.preventDefault(); e.stopPropagation();
+        const v = keySpec(e);
+        if (v) key.value = v;
+      });
+      ctx.el.addEventListener('click', e => { const d = e.target.closest('[data-day]'); if (d) d.setAttribute('aria-pressed', String(d.getAttribute('aria-pressed') !== 'true')); });
+    },
+  });
+}
+
 async function toggleMacro(id) {
   const m = macroById(id);
   if (!m) return;
   const r = m.running ? await api().stop(id) : await api().start(id);
-  if (r && !r.ok) await alertBox(r.error || 'できませんでした。');
+  if (r && r.no_ahk) await ahkGuideDialog(r.no_ahk);
+  else if (r && !r.ok) await alertBox(r.error || 'できませんでした。');
   await refreshState(true);
 }
 
@@ -311,11 +479,12 @@ const ENC_NAMES = { 'utf-8-sig': 'UTF-8(BOM付き)', 'utf-8': 'UTF-8', cp932: 'S
 
 function detailHeadHtml(m) {
   const run = m.running;
-  const sub = [verLabel(m), m.group, m.filename].filter(Boolean).join('  ・  ');
+  const sub = [verLabel(m), m.group, m.filename, m.hotkey, m.schedule && m.schedule.on ? schedText(m.schedule) : ''].filter(Boolean).join('  ・  ');
   return `${tileHtml(m)}
     <div class="d-info"><h2>${esc(m.name)}</h2><div class="sub">${esc(sub)}</div></div>
     <div class="d-actions">
       <button class="btn big ${run ? 'red' : 'green'}" data-act="d-toggle">${ic(run ? 'stop' : 'play', 16)}${run ? 'ストップ' : 'プレイ'}</button>
+      <button class="btn gear" data-act="d-launch" data-tip="起動キー・自動スタート" data-tip-pos="top">${ic('clock', 18)}</button>
       <button class="btn gear" data-act="d-edit" data-tip="名前やバージョンを変える" data-tip-pos="top">${ic('gear', 18)}</button>
     </div>`;
 }
@@ -1041,6 +1210,12 @@ function paneHtml(k, env) {
       <div class="srow"><div><h4>パフォーマンスモード</h4><p>アニメーションを全部止めて、パソコンへの負担を軽くします。<br>スイッチを切りかえた瞬間に反映されます。</p></div>
         <label class="switch"><input type="checkbox" id="st-perf"${st.performance ? ' checked' : ''}><i></i></label></div>
       <div class="st-hr"></div>
+      <h3 class="st-h">裏で動く</h3>
+      <div class="srow"><div><h4>× を押しても、裏で動きつづける</h4><p>画面右下の小さなアイコンにかくれます。起動キーと自動スタートも、そのまま使えます。<br>終わらせるときは、アイコンを右クリックして「終了」。</p></div>
+        <label class="switch"><input type="checkbox" id="st-tray"${st.tray ? ' checked' : ''}><i></i></label></div>
+      <div class="srow"><div><h4>パソコンをつけたら、自動で開く</h4><p>「裏で動きつづける」も入れておくと、画面は出さずに、裏で始まります。</p></div>
+        <label class="switch"><input type="checkbox" id="st-auto"${st.autostart ? ' checked' : ''}><i></i></label></div>
+      <div class="st-hr"></div>
       <h3 class="st-h">ぜんぶ止めるキー</h3>
       <p class="st-p">マクロが暴走したときに、どの画面にいても、このキーを押すと、動いているマクロを<b>ぜんぶ止めます</b>。<br>
         書き方の例: <b>Ctrl+Alt+F12</b>(Ctrl / Alt / Shift / Win を1つ以上 + キー)。空っぽにすると、キーでは止められません(ボタンはつかえます)。</p>
@@ -1170,6 +1345,8 @@ async function settingsDialog() {
         const t = e.target;
         if (t.id === 'st-font') commitFont(t);
         else if (t.id === 'st-perf') setSetting({ performance: t.checked });
+        else if (t.id === 'st-tray') setSetting({ tray: t.checked });
+        else if (t.id === 'st-auto') { await setSetting({ autostart: t.checked }); t.checked = !!S.settings.autostart; }
         else if (t.id === 'st-hotkey') {
           const r = await setSetting({ stop_hotkey: t.value.trim() });
           if (r && r.ok) { t.value = S.settings.stop_hotkey || ''; showSettingsPane(ctx, 'motion'); } else t.value = S.settings.stop_hotkey || '';
@@ -1203,6 +1380,13 @@ function bind() {
   $$('.nav-btn[data-page]').forEach(b => { b.onclick = () => navigate(b.dataset.page); });
   $('#btn-settings').onclick = settingsDialog;
   $('#btn-new').onclick = newMacroDialog;
+  $('#btn-pack').onclick = packDialog;
+  $('#ahk-banner').onclick = e => {
+    const b = e.target.closest('[data-ahk]');
+    if (!b) return;
+    if (b.dataset.ahk === 'site') openAhkSite();
+    else { stTab = 'ahk'; settingsDialog(); }
+  };
   $('#btn-open-dir').onclick = async () => { const r = await api().open_macro_dir(); if (r && !r.ok) alertBox(r.error); };
   $('#dir-label').onclick = e => { e.preventDefault(); $('#btn-open-dir').click(); };
   $('#search').oninput = () => renderLibrary();
@@ -1235,6 +1419,7 @@ function bind() {
     if (!act || !detail) return;
     if (act === 'd-back') navigate('home');
     else if (act === 'd-toggle') toggleMacro(detail.id);
+    else if (act === 'd-launch') launchDialog(macroById(detail.id));
     else if (act === 'd-edit') macroDialog(macroById(detail.id));
     else if (act === 'd-save') saveCode();
     else if (act === 'd-revert') revertCode();

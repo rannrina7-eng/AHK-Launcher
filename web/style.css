@@ -502,3 +502,41 @@ html.perf *, html.perf *::before, html.perf *::after {
   white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; max-height: 420px; overflow: auto;
 }
 .pane[data-pane="translate"] { overflow: auto; }
+
+/* ===== 0.8.0:AutoHotkey の案内・起動キー・自動スタート・書き出しと読みこみ ===== */
+#btn-pack { width: 38px; padding: 0; flex: none; }
+.ahk-banner { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin: 14px 0 0; padding: 16px 18px; border-radius: 14px; background: rgba(var(--accent-rgb), .12); }
+.ahk-banner[hidden] { display: none; }
+.ahk-banner h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 15px; }
+.ahk-banner p { margin: 0; color: var(--sub); font-size: 13px; line-height: 1.7; }
+.ahk-banner .acts { display: flex; gap: 8px; flex: none; }
+.steps { margin: 12px 0; padding-left: 22px; line-height: 2; }
+.c-auto { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 6px; margin-top: 6px; font-size: 11px; color: var(--sub); }
+.c-auto span { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; background: var(--field); white-space: nowrap; }
+.c-auto .bad { color: var(--red); }
+.dlg .st-h { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+#la-key { cursor: pointer; }
+#la-sched { transition: opacity .2s; }
+#la-sched.off { opacity: .4; pointer-events: none; }
+input[type=time] { height: 38px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--field); }
+[data-theme=dark] input[type=time], [data-theme=oled] input[type=time] { color-scheme: dark; }
+.days { display: flex; gap: 6px; margin: 10px 0; }
+.days button { flex: 1; height: 36px; border: 0; border-radius: 10px; background: var(--field); color: var(--sub); font-weight: 700; cursor: pointer; }
+.days button[aria-pressed=true] { background: var(--green); color: var(--on-accent); }
+.pack-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pack-pick button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px 12px; border: 0; border-radius: 14px; background: var(--field); cursor: pointer; transition: background .15s; }
+.pack-pick button:hover { background: var(--card-hover); }
+.pack-pick svg { color: var(--green); }
+.pack-pick span { color: var(--sub); font-size: 12px; }
+.pack-all { margin-bottom: 8px; }
+.pack-list { max-height: 300px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.pack-list > .chk, .pack-item { padding: 10px 12px; border-radius: 10px; background: var(--field); }
+.pack-list .chk b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pack-list .chk span { margin-left: auto; color: var(--sub); flex: none; }
+.pack-item details { margin-top: 6px; font-size: 12px; }
+.pack-item summary { color: var(--sub); cursor: pointer; }
+.pack-item pre { max-height: 200px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 8px; background: var(--editor); font: 12px/1.6 var(--mono); user-select: text; -webkit-user-select: text; }
+.pack-warn { display: flex; gap: 10px; margin-bottom: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(240, 80, 80, .12); font-size: 13px; line-height: 1.7; }
+.pack-warn svg { flex: none; margin-top: 2px; color: var(--red); }
+.dlg-body .lead + .st-h { margin-top: 18px; }
+.pack-pick { margin-top: 14px; }

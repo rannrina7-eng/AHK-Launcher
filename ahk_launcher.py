@@ -22,10 +22,13 @@ from pathlib import Path
 
 import ai_client
 import hotkey
+import pack
+import schedule
 import updater
+import winint
 
 APP_NAME = "AHK Launcher"
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.8.0"
 DEFAULT_UPDATE_REPO = "rannrina7-eng/AHK-Launcher"   # 新しい版をくばっている場所(GitHub)
 BG = "#16181c"
 MUTEX_NAME = "AHKLauncher_Running"      # installer.iss の AppMutex と同じ名前にする
@@ -34,6 +37,8 @@ DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "AHKLauncher"
 DATA_FILE = DATA_DIR / "data.json"
 DEFAULT_MACRO_DIR = DATA_DIR / "Macros"
 BACKUP_DIR = DATA_DIR / "Backups"
+ICON_DIR = DATA_DIR / "Icons"                     # 読みこんだマクロのアイコン
+AHK_SITE = "https://www.autohotkey.com/"          # AutoHotkey の公式ページ
 UPDATE_OK = DATA_DIR / "update_ok.txt"            # 画面が出たら書く(入れかえバッチが「起動できた」と知るため)
 UPDATE_BACK = DATA_DIR / "update_rollback.txt"    # 前の版にもどしたとき、だめだった版の番号が入る
 MAX_BACKUPS = 20
@@ -89,7 +94,8 @@ def load_data():
         "settings": {"v1": "", "v2": "", "default_version": "v1", "macro_dir": "",
                      "font": "", "performance": False, "new_version": "v2",
                      "theme": "dark", "accent": "green",
-                     "update_repo": DEFAULT_UPDATE_REPO, "stop_hotkey": DEFAULT_STOP_KEY, "sort": "name", "ai_model": "", "ai_key": "", "ai_provider": "claude", "ai_keys": {}, "ai_models": {}},
+                     "update_repo": DEFAULT_UPDATE_REPO, "stop_hotkey": DEFAULT_STOP_KEY, "sort": "name", "ai_model": "", "ai_key": "", "ai_provider": "claude", "ai_keys": {}, "ai_models": {},
+                     "tray": True, "autostart": False, "tray_told": False},
         "macros": [],
     }
     try:
@@ -104,9 +110,20 @@ def load_data():
     return data
 
 
+_save_lock = threading.Lock()
+
+
 def save_data(data):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    DATA_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    """べつのファイルに書いてから入れかえる(書いている途中で終わっても、前の設定がこわれないように)"""
+    with _save_lock:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+        tmp = DATA_FILE.with_suffix(".tmp")
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, DATA_FILE)
+        except OSError:
+            DATA_FILE.write_text(text, encoding="utf-8")
 
 
 def find_ahk():
@@ -148,7 +165,7 @@ def _dialog_const(name):
     fd = getattr(webview, "FileDialog", None)
     if fd is not None and hasattr(fd, name):
         return getattr(fd, name)
-    return {"OPEN": webview.OPEN_DIALOG, "FOLDER": webview.FOLDER_DIALOG}[name]
+    return {"OPEN": webview.OPEN_DIALOG, "FOLDER": webview.FOLDER_DIALOG, "SAVE": webview.SAVE_DIALOG}[name]
 
 
 # ---------------------------------------------------------------- JS から呼ばれる窓口
@@ -161,15 +178,22 @@ class Api:
         self._procs = {}            # id -> Popen
         self._outs = {}             # id -> (出力のかけら, 読み取りスレッド)
         self._errors = {}           # id -> 直前に出たエラーの文章
+        self._lock = threading.RLock()      # 画面・キー・時計から、同時にマクロをさわらないように
         self._hk = hotkey.Listener(lambda: self._stop_all())
+        self._keys = hotkey.MultiListener(self._toggle)
+        self._keys_now = {}                 # いま登録してある起動キー
+        self._bg = False                    # 起動キーと時計が動いているか
+        self._tray = None
+        self._quitting = False
+        self._ahk_seen = (0, {})            # (調べた時刻, 結果)
+        self._pending_import = []
         self._window = None
         self._dirty = False         # コードの画面に、保存していない変更があるか
         self._ver_cache = {}
         self._icon_cache = {}
-        self._detected = None
         self._update = {"state": "none", "available": False, "version": "", "verified": False,
                         "progress": 0, "error": "", "asset_url": "", "page_url": "", "sha256": "", "notes": ""}
-        self._quit = lambda: os._exit(0)
+        self._quit = self._exit_now
         self._read_rollback()
         self._sync_folder()
 
@@ -214,8 +238,238 @@ class Api:
                 pass
 
     def _stop_all(self):
-        for i in list(self._procs):
-            self._stop(i)
+        with self._lock:
+            for i in list(self._procs):
+                self._stop(i)
+
+    def _exit_now(self):
+        if self._tray:
+            self._tray.dispose()
+            time.sleep(0.3)
+        os._exit(0)
+
+    # ---------- 起動キーと、自動スタート
+    def _start_background(self):
+        self._bg = True
+        self._refresh_keys()
+        threading.Thread(target=self._clock, daemon=True).start()
+
+    def _clock(self):
+        prev = datetime.now()
+        while True:
+            time.sleep(3)
+            now = datetime.now()
+            try:
+                self._tick(prev, now)
+            except Exception:
+                pass
+            prev = now
+
+    def _tick(self, prev, now):
+        self._refresh_keys()
+        for m in list(self._data["macros"]):
+            if not schedule.due(m.get("schedule"), prev, now):
+                continue
+            with self._lock:
+                self._poll_procs()
+                if m["id"] in self._procs:
+                    continue
+                r = self.start(m["id"])
+            self._report(m, r, "時間になったので、動かしました")
+
+    def _toggle(self, macro_id):
+        """起動キーが押されたとき:動いていれば止める、止まっていれば動かす"""
+        with self._lock:
+            m = self._get(macro_id)
+            if not m:
+                return
+            self._poll_procs()
+            if macro_id in self._procs:
+                self._stop(macro_id)
+                return
+            r = self.start(macro_id)
+        self._report(m, r)
+
+    def _report(self, m, r, ok_text=""):
+        if not r["ok"]:
+            self._errors[m["id"]] = r["error"]
+        if self._tray and (ok_text or not r["ok"]):
+            self._tray.notify(m["name"], ok_text if r["ok"] else r["error"], error=not r["ok"])
+
+    def _refresh_keys(self):
+        """マクロの起動キーが変わっていたら、登録しなおす"""
+        if not self._bg:
+            return
+        with self._lock:
+            want = {m["id"]: m["hotkey"] for m in self._data["macros"] if m.get("hotkey")}
+            if want != self._keys_now:
+                self._keys_now = want
+                self._keys.set(want)
+
+    def set_launch(self, macro_id, fields):
+        """起動キーと自動スタートを決める"""
+        m = self._get(macro_id)
+        if not m:
+            return {"ok": False, "error": "マクロが見つかりません。"}
+        spec = str(fields.get("hotkey", "")).strip()
+        if spec:
+            p = hotkey.parse(spec)
+            if not p:
+                return {"ok": False, "error": "そのキーは使えません。\nCtrl / Alt / Shift / Win を1つ以上と、ほかのキーを組み合わせてね。(例: Ctrl+Alt+F1)"}
+            if p == hotkey.parse(self._data["settings"].get("stop_hotkey", "")):
+                return {"ok": False, "error": "そのキーは「ぜんぶ止める」で使っています。ちがうキーにしてね。"}
+            other = next((x for x in self._data["macros"] if x is not m and hotkey.parse(x.get("hotkey", "")) == p), None)
+            if other:
+                return {"ok": False, "error": f"そのキーは「{other['name']}」で使っています。ちがうキーにしてね。"}
+        sch = schedule.clean(fields.get("schedule"))
+        if not sch:
+            return {"ok": False, "error": "自動スタートの時刻と、曜日を1つ以上えらんでね。"}
+        with self._lock:
+            m["hotkey"] = hotkey.normalize(spec) if spec else ""
+            m["schedule"] = sch
+            save_data(self._data)
+        self._refresh_keys()
+        if spec and self._bg and not self._keys.ok.get(macro_id):
+            return {"ok": True, "warn": "そのキーは、ほかのアプリが使っているようです。押しても動かないときは、ちがうキーにしてね。"}
+        return {"ok": True}
+
+    # ---------- AutoHotkey が入っているか
+    def _ahk_ready(self, fresh=False):
+        t, found = self._ahk_seen
+        if fresh or not found or time.monotonic() - t > 5:
+            found = {v: bool(self._resolve_exe(v)) for v in ("v1", "v2")}
+            self._ahk_seen = (time.monotonic(), found)
+        return found
+
+    def recheck_ahk(self):
+        return self._ahk_ready(fresh=True)
+
+    def open_ahk_site(self):
+        try:
+            import webbrowser
+            webbrowser.open(AHK_SITE)
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ---------- 書き出しと読みこみ
+    def _ask_file(self, save_name=""):
+        types = ("AHKマクロ (*.zip)",) if save_name else ("マクロ (*.zip;*.ahk)", "すべてのファイル (*.*)")
+        if save_name:
+            res = self._window.create_file_dialog(_dialog_const("SAVE"), save_filename=save_name, file_types=types)
+        else:
+            res = self._window.create_file_dialog(_dialog_const("OPEN"), allow_multiple=False, file_types=types)
+        if not res:
+            return ""
+        return res if isinstance(res, str) else str(res[0])
+
+    def export_macros(self, ids):
+        ms = [m for m in self._data["macros"] if m["id"] in set(ids or [])]
+        if not ms:
+            return {"ok": False, "error": "書き出すマクロを、えらんでね。"}
+        base = safe_filename(ms[0]["name"]) if len(ms) == 1 else "AHKマクロ " + datetime.now().strftime("%Y-%m-%d")
+        try:
+            dest = self._ask_file((base or "AHKマクロ") + ".zip")
+            if not dest:
+                return {"ok": True, "canceled": True}
+            if not dest.lower().endswith(".zip"):
+                dest += ".zip"
+            n, missing = pack.write(dest, ms, safe_filename)
+        except Exception as e:
+            return {"ok": False, "error": f"書き出せませんでした:\n{e}"}
+        if not n:
+            return {"ok": False, "error": "マクロのファイルが見つからないので、書き出せませんでした。"}
+        return {"ok": True, "count": n, "missing": missing, "file": os.path.basename(dest)}
+
+    def import_pick(self):
+        """ファイルをえらんで、中身を見せる(まだ入れない)"""
+        try:
+            path = self._ask_file()
+            if not path:
+                return {"ok": True, "canceled": True}
+            self._pending_import = pack.read(path)
+        except pack.PackError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception as e:
+            return {"ok": False, "error": f"読みこめませんでした:\n{e}"}
+        return {"ok": True, "file": os.path.basename(path), "items": [
+            {"name": it["name"], "version": it["version"], "group": it["group"],
+             "text": self._decode(it["raw"])["text"][:100000], "cut": len(it["raw"]) > 100000}
+            for it in self._pending_import]}
+
+    def import_apply(self, indexes):
+        """えらんだものだけ、置き場所のフォルダに入れる(動かしはしない)"""
+        items, self._pending_import = self._pending_import, []
+        chosen = [items[i] for i in sorted({i for i in (indexes or []) if type(i) is int}) if 0 <= i < len(items)]
+        if not chosen:
+            return {"ok": False, "error": "入れるマクロを、えらんでね。"}
+        n = 0
+        try:
+            with self._lock:
+                for it in chosen:
+                    path, group = self._new_path(it["name"], it["group"])
+                    path.write_bytes(it["raw"])
+                    icon = ""
+                    if it["icon_raw"]:
+                        ICON_DIR.mkdir(parents=True, exist_ok=True)
+                        icon = str(ICON_DIR / (uuid.uuid4().hex + it["icon_ext"]))
+                        Path(icon).write_bytes(it["icon_raw"])
+                    self._data["macros"].append({"id": uuid.uuid4().hex, "name": it["name"], "path": str(path),
+                                                 "version": it["version"], "group": group, "icon": icon, "added": time.time()})
+                    n += 1
+                save_data(self._data)
+        except Exception as e:
+            save_data(self._data)
+            return {"ok": False, "error": f"{n}個だけ入れたところで、止まりました:\n{e}"}
+        return {"ok": True, "count": n}
+
+    def _new_path(self, name, group):
+        """置き場所の中の、まだ使っていないファイル名"""
+        folder = self._macro_dir()
+        gname = safe_filename(group)
+        if gname:
+            folder = folder / gname
+        folder.mkdir(parents=True, exist_ok=True)
+        base = safe_filename(name) or "新しいマクロ"
+        path, n = folder / f"{base}.ahk", 2
+        while path.exists():
+            path = folder / f"{base} ({n}).ahk"
+            n += 1
+        return path, group if gname else ""
+
+    # ---------- 裏で動く(タスクトレイ)
+    def _apply_tray(self):
+        want = bool(self._data["settings"].get("tray", True))
+        if want and not self._tray:
+            try:
+                self._tray = winint.Tray(self._window.native, APP_NAME, resource_path("app.ico"),
+                                         self._show_window, self._stop_all, self._quit_app)
+            except Exception:
+                self._tray = None               # 作れないときは、× でふつうに閉じる
+        elif not want and self._tray:
+            self._tray.dispose()
+            self._tray = None
+
+    def _on_shown(self, start_hidden=False):
+        self._apply_tray()
+        if start_hidden and not self._tray:
+            self._show_window()
+
+    def _show_window(self):
+        winint.bring_to_front(self._window.native)
+
+    def _quit_app(self):
+        """トレイの「終了」"""
+        if self._dirty:
+            self._show_window()
+        if not self._confirm_close():
+            return
+        self._quitting = True
+        self._window.destroy()
+
+    def _on_closed(self):
+        if self._tray:
+            self._tray.dispose()
 
     def _resolved_version(self, m):
         try:
@@ -278,6 +532,19 @@ class Api:
 
     def _on_closing(self):
         """ウィンドウを閉じるとき(False を返すと、閉じるのをやめる)"""
+        if self._quitting:
+            return True
+        if self._tray:                          # かくれるだけ。書きかけのコードも、そのまま残る
+            self._window.native.Hide()
+            st = self._data["settings"]
+            if not st.get("tray_told"):
+                st["tray_told"] = True
+                save_data(self._data)
+                self._tray.notify("裏で動いています", "画面右下のアイコンから、ひらく・終了ができます。(設定の「動作」で変えられます)")
+            return False
+        return self._confirm_close()
+
+    def _confirm_close(self):
         try:
             w = self._window
             if self._dirty and not w.create_confirmation_dialog(
@@ -294,6 +561,10 @@ class Api:
     # ---------- 画面から呼ばれる関数
     def get_state(self):
         """いまの全部の状態。画面が1秒ごとに呼ぶ(フォルダの見張りもここでやる)"""
+        with self._lock:
+            return self._state()
+
+    def _state(self):
         self._poll_procs()
         self._sync_folder()
         macros = []
@@ -306,6 +577,8 @@ class Api:
                 "fav": bool(m.get("fav")), "last_run": m.get("last_run", 0), "added": m.get("added", 0),
                 "shortcut": bool(m.get("shortcut")) and os.path.exists(m.get("shortcut_file", "")),
                 "error": self._errors.get(m["id"], ""),
+                "hotkey": m.get("hotkey", ""), "hotkey_ok": self._keys.ok.get(m["id"], not self._bg),
+                "schedule": schedule.clean(m.get("schedule")),
             })
         s = self._data["settings"]
         state = {
@@ -313,7 +586,8 @@ class Api:
             "macro_dir": str(self._macro_dir()),
             "running": len(self._procs),
             "settings": {k: s.get(k) for k in ("v1", "v2", "default_version", "macro_dir", "font", "performance",
-                                               "new_version", "theme", "accent", "update_repo", "stop_hotkey", "sort")},
+                                               "new_version", "theme", "accent", "update_repo", "stop_hotkey", "sort", "tray", "autostart")},
+            "ahk": self._ahk_ready(),
             "hotkey_ok": self._hk.ok,
             "update": self._update_public(),
             "whats_new": self._whats_new(),
@@ -326,7 +600,11 @@ class Api:
         m = self._get(macro_id)
         if not m:
             return {"ok": False, "error": "マクロが見つかりません。"}
-        return self._launch(m, capture=True)
+        with self._lock:
+            self._poll_procs()
+            if macro_id in self._procs:
+                return {"ok": True}                  # もう動いている(二重に動かさない)
+            return self._launch(m, capture=True)
 
     def _launch(self, m, capture):
         """capture=True: エラーを受け取れる形で動かす(アプリの画面から)。False: そのまま動かす(ショートカットから)"""
@@ -338,7 +616,7 @@ class Api:
             ver = detect_version(path) or self._data["settings"].get("default_version", "v1")
         exe = self._resolve_exe(ver)
         if not exe:
-            return {"ok": False, "error": f"AutoHotkey {ver} が見つかりません。\n左下の「設定」で exe を選んでください。"}
+            return {"ok": False, "no_ahk": ver, "error": f"AutoHotkey {ver} が見つかりません。\n左下の「設定」で exe を選んでください。"}
         self._errors.pop(m["id"], None)
         try:
             if capture:
@@ -384,7 +662,8 @@ class Api:
         return {"ok": True}
 
     def stop(self, macro_id):
-        self._stop(macro_id)
+        with self._lock:
+            self._stop(macro_id)
         return {"ok": True}
 
     def open_macro_dir(self):
@@ -409,27 +688,17 @@ class Api:
         """新しい .ahk をつくって、ライブラリに入れる"""
         name = (name or "").strip() or "新しいマクロ"
         version = version if version in TEMPLATES else "v2"
-        group = (group or "").strip()
-        try:
-            folder = self._macro_dir()
-            gname = safe_filename(group)
-            if gname:
-                folder = folder / gname
-            folder.mkdir(parents=True, exist_ok=True)
-            base = safe_filename(name) or "新しいマクロ"
-            path = folder / f"{base}.ahk"
-            n = 2
-            while path.exists():
-                path = folder / f"{base} ({n}).ahk"
-                n += 1
-            path.write_bytes(TEMPLATES[version].replace("\n", "\r\n").encode("utf-8-sig"))   # 日本語が化けないよう BOM付き
-        except Exception as e:
-            return {"ok": False, "error": f"ファイルを作れませんでした:\n{e}"}
-        macro = {"id": uuid.uuid4().hex, "name": name, "path": str(path), "version": version,
-                 "group": group if gname else "", "icon": "", "added": time.time()}
-        self._data["macros"].append(macro)
-        self._data["settings"]["new_version"] = version
-        save_data(self._data)
+        with self._lock:                        # 作っている途中で、フォルダの見張りが同じファイルを登録しないように
+            try:
+                path, group = self._new_path(name, (group or "").strip())
+                path.write_bytes(TEMPLATES[version].replace("\n", "\r\n").encode("utf-8-sig"))   # 日本語が化けないよう BOM付き
+            except Exception as e:
+                return {"ok": False, "error": f"ファイルを作れませんでした:\n{e}"}
+            macro = {"id": uuid.uuid4().hex, "name": name, "path": str(path), "version": version,
+                     "group": group, "icon": "", "added": time.time()}
+            self._data["macros"].append(macro)
+            self._data["settings"]["new_version"] = version
+            save_data(self._data)
         out = {"ok": True, "id": macro["id"]}
         if shortcut:
             r = self.set_shortcut(macro["id"], True)
@@ -612,9 +881,7 @@ class Api:
             return ""
 
     def get_detected_ahk(self):
-        if self._detected is None:
-            self._detected = find_ahk()
-        return self._detected
+        return find_ahk()
 
     def save_settings(self, s):
         """送られてきた項目だけ、かえて保存する(設定は、変えた瞬間に1つずつ送られてくる)"""
@@ -646,8 +913,25 @@ class Api:
             spec = str(s.get("stop_hotkey", "")).strip()
             if spec and not hotkey.parse(spec):
                 return {"ok": False, "error": "そのキーの書き方は使えません。\n例: Ctrl+Alt+F12  (Ctrl / Alt / Shift / Win を1つ以上 + キー)"}
+            used = next((m for m in self._data["macros"] if spec and hotkey.parse(m.get("hotkey", "")) == hotkey.parse(spec)), None)
+            if used:
+                return {"ok": False, "error": f"そのキーは「{used['name']}」の起動キーで使っています。"}
             st["stop_hotkey"] = hotkey.normalize(spec) if spec else ""
             self.start_hotkey()
+        if "autostart" in s:
+            on = bool(s["autostart"])
+            if on and not getattr(sys, "frozen", False):
+                return {"ok": False, "error": "いまは .exe ではなく、ソースから動かしているので、使えません。"}
+            try:
+                if os.name == "nt":
+                    winint.set_autostart(on)
+            except OSError as e:
+                return {"ok": False, "error": f"設定できませんでした:\n{e}"}
+            st["autostart"] = on
+        if "tray" in s:
+            st["tray"] = bool(s["tray"])
+            if self._window:
+                self._apply_tray()
         if "update_repo" in s:
             repo = str(s.get("update_repo", "")).strip()
             if repo and not updater.valid_repo(repo):
@@ -807,6 +1091,11 @@ class Api:
             return {"ok": False, "error": str(e)}
         if self._is_installed():
             threading.Thread(target=self._sync_install, daemon=True).start()
+        if self._data["settings"].get("autostart") and getattr(sys, "frozen", False) and os.name == "nt":
+            try:
+                winint.set_autostart(True)             # exe の場所が変わっていたら、いまの場所に直す
+            except OSError:
+                pass
         return {"ok": True}
 
     # ---------- インストーラーで入れたとき
@@ -1112,21 +1401,31 @@ def main():
     except Exception as e:
         _message_box(f"pywebview が見つかりません。\n{e}")
         return
+    single = winint.SingleInstance(DATA_DIR)
+    if not single.acquire():                      # もう開いている(トレイにかくれている) → そちらの画面が出る
+        return
     _mutex = _hold_mutex()                        # noqa: F841(アプリがおわるまで持っておく)
     api = Api()
     index = os.path.join(resource_path("web"), "index.html")
+    hidden = "--tray" in sys.argv and bool(api._data["settings"].get("tray", True))
     window = webview.create_window(
-        APP_NAME, url=index, js_api=api, width=1100, height=720, min_size=(780, 500),
+        APP_NAME, url=index, js_api=api, hidden=hidden, width=1100, height=720, min_size=(780, 500),
         background_color=_window_bg(api._data["settings"].get("theme", "dark")))
     api._window = window
     window.events.closing += api._on_closing
+    window.events.closed += api._on_closed
+    window.events.shown += lambda: api._on_shown(hidden)
+    single.listen(api._show_window)
     api.start_hotkey()
+    api._start_background()
     try:
         webview.start(gui="edgechromium" if os.name == "nt" else None, debug=bool(os.environ.get("AHK_LAUNCHER_DEBUG")))
     except Exception as e:
         _message_box(
             "画面を開けませんでした。\nMicrosoft Edge WebView2 ランタイムが入っていない可能性があります。\n"
             "(Windows 10/11 には、ふつう最初から入っています)\n\n" + str(e))
+    with _save_lock:            # 書きかけの保存があれば、終わるまで待つ
+        os._exit(0)             # ふつうに終わろうとすると、.NET の後片づけで止まって、見えないまま残ることがある
 
 
 if __name__ == "__main__":
